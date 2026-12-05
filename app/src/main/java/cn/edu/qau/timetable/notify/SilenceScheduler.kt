@@ -1,10 +1,6 @@
 package cn.edu.qau.timetable.notify
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.os.Build
 import cn.edu.qau.timetable.core.SilenceMode
 import cn.edu.qau.timetable.data.repo.TimetableRepository
 import kotlinx.coroutines.CoroutineScope
@@ -14,7 +10,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.ZoneId
 
 /**
  * 上课自动静音。
@@ -46,19 +41,20 @@ class SilenceScheduler(
     fun stop() {
         scope.launch {
             runCatching {
-                cancelAll(alarmManager())
-                RingerModeController.restore(context)
+                synchronized(SilenceAlarms.lock) {
+                    cancelAll()
+                    RingerModeController.restore(context)
+                }
             }
+            runCatching { ClassNotification.refreshIfShowing(context) }
         }
     }
 
-    private fun alarmManager() =
-        context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-
     private suspend fun doReschedule() {
         val settings = repo.settingsFlow.first()
-        val am = alarmManager()
-        cancelAll(am)
+        // Keep the active session's restore even if the new timetable has no matching span.
+        synchronized(SilenceAlarms.lock) { cancelAll(keepActiveRestore = true) }
+        runCatching { ClassNotification.refreshIfShowing(context) }
 
         // 关掉功能、或用户撤销了「通知策略访问权限」时都不该继续排，
         // 而且要把可能残留的静音还原掉 —— 否则手机会一直哑着。
@@ -105,30 +101,31 @@ class SilenceScheduler(
         val mode = settings.silenceMode
         val scheduled = ArrayList<Int>()
 
-        for (offset in 0..6) {
-            val date = today.plusDays(offset.toLong())
-            val week = term.weekOf(date)
-            if (week <= 0 || week > term.totalWeeks) continue
+        synchronized(SilenceAlarms.lock) {
+            for (offset in 0..6) {
+                val date = today.plusDays(offset.toLong())
+                val week = term.weekOf(date)
+                if (week <= 0 || week > term.totalWeeks) continue
 
-            val spans = SilencePlan.spansOn(term.campus, courses, date, week, settings.dayOverrides)
-            spans.forEach { span ->
-                val startAt = date.atTime(span.start)
-                val endAt = date.atTime(span.end)
-                // 整段都过完了，跳过
-                if (!endAt.isAfter(now)) return@forEach
+                val spans = SilencePlan.spansOn(term.campus, courses, date, week, settings.dayOverrides)
+                spans.forEach { span ->
+                    val startAt = date.atTime(span.start)
+                    val endAt = date.atTime(span.end)
+                    // 整段都过完了，跳过
+                    if (!endAt.isAfter(now)) return@forEach
 
-                // 静音闹钟只给还没开始的时段排：刚打开开关时不该"突然静音"。
-                if (startAt.isAfter(now)) {
-                    scheduleOne(am, scheduled, startAt, mode, restore = false)
+                    // 静音闹钟只给还没开始的时段排：刚打开开关时不该"突然静音"。
+                    if (startAt.isAfter(now)) {
+                        scheduleOne(scheduled, startAt, mode, restore = false, endAt = endAt)
+                    }
+                    // 还原闹钟则**正在进行的时段也要排**。以前这里跟着静音闹钟一起跳过，
+                    // 于是任何一次重排（改设置 / 重启 / 重新导入课表）都会把还挂着的还原
+                    // 闹钟 cancelAll 掉又没人补上，正在上课的手机就一路哑到下次重排为止。
+                    scheduleOne(scheduled, endAt, mode, restore = true)
                 }
-                // 还原闹钟则**正在进行的时段也要排**。以前这里跟着静音闹钟一起跳过，
-                // 于是任何一次重排（改设置 / 重启 / 重新导入课表）都会把还挂着的还原
-                // 闹钟 cancelAll 掉又没人补上，正在上课的手机就一路哑到下次重排为止。
-                scheduleOne(am, scheduled, endAt, mode, restore = true)
             }
         }
 
-        ScheduledAlarms.save(context, ScheduledAlarms.KEY_SILENCE, scheduled)
         // 同 ReminderScheduler：7 天窗口用完后必须有东西续上，见 ChainReceiver。
         runCatching { ChainReceiver.schedule(context) }
         ScheduleStatus.save(
@@ -142,52 +139,27 @@ class SilenceScheduler(
     }
 
     private fun scheduleOne(
-        am: AlarmManager,
         scheduled: MutableList<Int>,
         at: LocalDateTime,
         mode: SilenceMode,
         restore: Boolean,
+        endAt: LocalDateTime? = null,
     ) {
         val code = SilencePlan.codeOf(at.toLocalDate(), at.toLocalTime())
-        val pending = PendingIntent.getBroadcast(
-            context,
-            code,
-            SilenceReceiver.intentFor(context, restore, mode),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val millis = at.atZone(zone()).toInstant().toEpochMilli()
-        try {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pending)
-            } else {
-                am.set(AlarmManager.RTC_WAKEUP, millis, pending)
-            }
+        val pending = RingerModeController.pendingSilence(context)
+        if (code == pending?.startCode || code == pending?.endCode) return
+        if (SilenceAlarms.schedule(context, at, mode, restore, endAt?.let(SilenceAlarms::millisOf))) {
             scheduled += code
-        } catch (t: Throwable) {
-            // 精确闹钟被系统拒绝时降级为非精确，不让整个排程失败
-            runCatching {
-                am.set(AlarmManager.RTC_WAKEUP, millis, pending)
-                scheduled += code
-            }
         }
     }
 
-    private fun cancelAll(am: AlarmManager) {
-        for (code in ScheduledAlarms.load(context, ScheduledAlarms.KEY_SILENCE)) {
-            // extra 不参与 PendingIntent 的相等判断，所以这里只给组件就能找回原 PendingIntent
-            val pending = PendingIntent.getBroadcast(
-                context,
-                code,
-                Intent(context, SilenceReceiver::class.java),
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-            )
-            if (pending != null) {
-                am.cancel(pending)
-                pending.cancel()
-            }
+    private fun cancelAll(keepActiveRestore: Boolean = false) {
+        RingerModeController.clearPending(context)
+        val activeEnd = if (keepActiveRestore) RingerModeController.silencedUntil(context) else null
+        val activeCode = activeEnd?.let {
+            val end = java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault())
+            SilencePlan.codeOf(end.toLocalDate(), end.toLocalTime())
         }
-        ScheduledAlarms.save(context, ScheduledAlarms.KEY_SILENCE, emptyList())
+        SilenceAlarms.cancel(context, SilenceAlarms.codes(context).filter { it != activeCode })
     }
-
-    private fun zone(): ZoneId = ZoneId.systemDefault()
 }

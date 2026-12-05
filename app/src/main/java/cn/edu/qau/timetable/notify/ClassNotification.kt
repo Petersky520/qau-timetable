@@ -13,9 +13,7 @@ import cn.edu.qau.timetable.R
 import cn.edu.qau.timetable.core.Campus
 import cn.edu.qau.timetable.core.PeriodTimes
 import kotlinx.coroutines.flow.first
-import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 /**
  * 课前提醒通知的渲染与投递。
@@ -57,8 +55,6 @@ internal object ClassNotification {
     private const val EXTRA_CAMPUS = "campus"
     private const val EXTRA_MINUTES = "minutes"
 
-    private val HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-
     fun putSpec(intent: Intent, spec: Spec): Intent = intent.apply {
         putExtra(EXTRA_COURSE, spec.courseName)
         putExtra(EXTRA_ROOM, spec.room)
@@ -91,7 +87,7 @@ internal object ClassNotification {
         val channelId = ReminderReceiver.ensureChannel(context, funny)
         runCatching {
             NotificationManagerCompat.from(context)
-                .notify(spec.id, build(context, spec, silencedUntilText(context), channelId))
+                .notify(spec.id, build(context, spec, channelId))
         }
         remember(context, spec)
     }
@@ -124,14 +120,6 @@ internal object ClassNotification {
 
     // ---------------------------------------------------------------- 渲染
 
-    /** 处于静音中则返回形如 `17:35` 的恢复时刻，否则 null。 */
-    private fun silencedUntilText(context: Context): String? {
-        val millis = RingerModeController.silencedUntil(context) ?: return null
-        return runCatching {
-            Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalTime().format(HM)
-        }.getOrNull()
-    }
-
     /**
      * 静音按钮**无条件挂上去**，不再要求先打开「上课自动静音」。
      *
@@ -149,7 +137,6 @@ internal object ClassNotification {
     private fun build(
         context: Context,
         spec: Spec,
-        silencedUntil: String?,
         channelId: String = ReminderReceiver.CHANNEL_ID,
     ): Notification {
         val campus = Campus.fromName(spec.campusLabel)
@@ -162,7 +149,17 @@ internal object ClassNotification {
                 append(spec.teacher)
             }
         }
-        val body = if (silencedUntil == null) detail else "$detail　·　已静音，$silencedUntil 恢复"
+        val active = RingerModeController.isActive(context)
+        val pending = if (active) null else RingerModeController.pendingSilence(context)
+        val render = renderClassNotification(
+            detail = detail,
+            active = active,
+            untilMillis = if (active) RingerModeController.silencedUntil(context) else null,
+            pendingStartMillis = pending?.startMillis,
+            pendingEndMillis = pending?.endMillis,
+            nowMillis = System.currentTimeMillis(),
+            zone = ZoneId.systemDefault(),
+        )
 
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -176,8 +173,8 @@ internal object ClassNotification {
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_class)
             .setContentTitle("${spec.minutesBefore} 分钟后上课：${spec.courseName}")
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentText(render.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(render.body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
@@ -185,7 +182,7 @@ internal object ClassNotification {
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent)
 
-        builder.addAction(action(context, spec, silenced = silencedUntil != null))
+        builder.addAction(action(context, spec, render.action))
         return builder.build()
     }
 
@@ -196,12 +193,17 @@ internal object ClassNotification {
      * 改成跳到系统里那个开关（设置页里也有同样的入口）。文案跟着变，
      * 免得用户按了一直没反应还不知道为什么。
      */
-    private fun action(context: Context, spec: Spec, silenced: Boolean): NotificationCompat.Action {
-        val pending = if (RingerModeController.isGranted(context)) {
+    private fun action(context: Context, spec: Spec, action: ClassSilenceAction): NotificationCompat.Action {
+        val pending = if (action.cancelsSilence || RingerModeController.isGranted(context)) {
             PendingIntent.getBroadcast(
                 context,
                 spec.id,
-                SilenceActionReceiver.intentFor(context, spec),
+                SilenceActionReceiver.intentFor(
+                    context,
+                    spec,
+                    if (action.cancelsSilence) SilenceActionReceiver.ACTION_CANCEL
+                    else SilenceActionReceiver.ACTION_SILENCE,
+                ),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         } else {
@@ -214,8 +216,8 @@ internal object ClassNotification {
             )
         }
         return NotificationCompat.Action(
-            if (silenced) R.drawable.ic_notif_ring else R.drawable.ic_notif_silence,
-            if (silenced) "恢复铃声" else "上课静音",
+            if (action.cancelsSilence) R.drawable.ic_notif_ring else R.drawable.ic_notif_silence,
+            action.label,
             pending,
         )
     }

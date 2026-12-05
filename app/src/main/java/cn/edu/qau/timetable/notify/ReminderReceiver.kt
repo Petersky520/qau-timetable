@@ -129,12 +129,20 @@ class BootReceiver : BroadcastReceiver() {
         val app = context.applicationContext as? cn.edu.qau.timetable.QauApp ?: return
         // 重启会把闹钟清空。先把可能残留的静音还原掉（关机时正好在上课的话，
         // 状态标志会留在"已静音"，不处理手机会一直哑着），再重排两套闹钟。
-        runCatching { RingerModeController.restore(context) }
-        app.container.reminders.reschedule()
-        app.container.silence.reschedule()
-        // reschedule() 是异步起协程的，两个 scheduler 各自会在跑完后重定续排闹钟；
-        // 这里再显式定一次，覆盖「两个都因为早退条件没跑到最后一行」的情况 ——
-        // 否则关掉再打开提醒的用户，重启后可能一直没有续排。
-        runCatching { ChainReceiver.schedule(context) }
+        val result = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                synchronized(SilenceAlarms.lock) {
+                    RingerModeController.clearPending(context)
+                    runCatching { RingerModeController.restore(context) }
+                }
+                app.container.reminders.reschedule()
+                app.container.silence.reschedule()
+                // 即使两个 scheduler 都提前退出，也要续排。
+                runCatching { ChainReceiver.schedule(context) }
+            } finally {
+                result.finish()
+            }
+        }
     }
 }
