@@ -29,7 +29,7 @@ object QzJs {
   }
 
   // 把单元格内容拆成若干「行」；带 title 的元素编码成 title + \u0001 + text
-  function cellText(td) {
+  function cellText(td, timetable) {
     if (!hasTitle(td)) {
       var raw = (td.innerText !== undefined && td.innerText !== null) ? td.innerText : (td.textContent || '');
       var lines = raw.replace(/\r/g, '\n').split('\n');
@@ -51,6 +51,9 @@ object QzJs {
         } else if (n.nodeType === 1) {
           var tag = n.tagName ? n.tagName.toLowerCase() : '';
           if (tag === 'br') { continue; }
+          // 青农同一格的简版和详版会同时留在 DOM，网页只显示其中一份。
+          // 直接遍历隐藏版会把两份内容拼接，导致第二门课串到第一门课的周次。
+          if (timetable && window.getComputedStyle(n).display === 'none') { continue; }
           var title = n.getAttribute ? n.getAttribute('title') : null;
           var txt = norm(n.innerText !== undefined && n.innerText !== null ? n.innerText : (n.textContent || ''));
           if (!txt && n.children && n.children.length) { walk(n); continue; }
@@ -79,7 +82,7 @@ object QzJs {
   // "一门课占几小节"必须以 spans 为准，不能靠"相邻文本相同就合并"：
   // 强智如果在跨节的每一格里都写了节次（第1节 / 第2节），文本就不同，
   // 靠文本合并会把一门两节的课裂成两个单节。
-  function flatten(table) {
+  function flatten(table, timetable) {
     var grid = [];
     var spanGrid = [];
     var trs = table.rows;
@@ -93,7 +96,7 @@ object QzJs {
         while (grid[r][c] !== undefined) { c++; }
         var rs = cell.rowSpan || 1;
         var cs = cell.colSpan || 1;
-        var text = cellText(cell);
+        var text = cellText(cell, timetable);
         for (var i = 0; i < rs; i++) {
           var rr = r + i;
           if (!grid[rr]) { grid[rr] = []; }
@@ -146,13 +149,14 @@ object QzJs {
       if (!tables.length) {
         return JSON.stringify({ ok: false, error: '页面上没有找到任何表格' });
       }
+      var timetable = kind === 'kb';
       var best = null, bestData = null, bestScore = -1;
       for (var i = 0; i < tables.length; i++) {
-        var data = flatten(tables[i]);
+        var data = flatten(tables[i], timetable);
         var rows = data.rows;
         if (rows.length < 2) { continue; }
         var score = rows.length;
-        if (kind === 'kb') { score = dayScore(rows) * 1000 + rows.length; }
+        if (timetable) { score = dayScore(rows) * 1000 + rows.length; }
         if (score > bestScore) { bestScore = score; best = tables[i]; bestData = data; }
       }
       if (!bestData) {
