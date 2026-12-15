@@ -6,9 +6,11 @@ import cn.edu.qau.timetable.core.Campus
 import cn.edu.qau.timetable.core.DayOverride
 import cn.edu.qau.timetable.core.DayOverrides
 import cn.edu.qau.timetable.core.SilenceMode
+import cn.edu.qau.timetable.data.model.ExamEntity
 import cn.edu.qau.timetable.data.model.GradeEntity
 import cn.edu.qau.timetable.data.model.TermEntity
 import cn.edu.qau.timetable.data.prefs.AppSettings
+import cn.edu.qau.timetable.data.qz.QzEndpoints.Target
 import cn.edu.qau.timetable.data.qz.QzPayload
 import cn.edu.qau.timetable.data.repo.KaoyanRepository
 import cn.edu.qau.timetable.data.repo.TimetableRepository
@@ -77,6 +79,11 @@ class MainViewModel(
             // loaded=true 但内容还是初始空值的中间帧。
             .onEach { _timetableLoaded.value = true }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val exams: StateFlow<List<ExamEntity>?> =
+        activeTerm.flatMapLatest { term ->
+            if (term == null) flowOf(emptyList()) else repo.observeExams(term.id)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), null)
 
     val grades: StateFlow<List<GradeEntity>> =
         repo.observeGrades().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -275,7 +282,7 @@ class MainViewModel(
                 )
             }
             val msg = if (result.ok) "已导入 ${result.count} 条数据" else result.message
-            if (result.ok) {
+            if (result.ok && payload.kind != Target.EXAMS.key) {
                 runCatching { reminders.reschedule() }
                 // 新课表意味着新的上课时段，静音窗口要跟着重算
                 runCatching { silence.reschedule() }

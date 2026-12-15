@@ -382,7 +382,7 @@ class QzTableParserTest {
     }
 
     @Test
-    fun `考试成绩解析`() {
+    fun `考试日期和时间在同一列`() {
         val rows = listOf(
             listOf("序号", "考试时间", "课程名称", "考场", "座位号"),
             listOf("1", "2027-01-05 14:00-16:00", "高等数学A", "教1-101", "23"),
@@ -394,6 +394,39 @@ class QzTableParserTest {
         assertEquals("14:00-16:00", exams[0].time)
         assertEquals("教1-101", exams[0].room)
         assertEquals("23", exams[0].seat)
+    }
+
+    @Test
+    fun `考试日期和时间分列并且考场有编号和名称`() {
+        val header = listOf("课程编号", "课程名称", "考试日期", "考试 时间", "考场编号", "考场名称", "座位号", "备注")
+        val row = listOf("101", "大学英语", "2027年1月5日", "8：00～10：00", "001", "教1-101", "07", "带耳机")
+        val exam = QzTableParser.parseExams(listOf(header, row, header, row)).single()
+        assertEquals("大学英语", exam.course)
+        assertEquals("2027-01-05", exam.date)
+        assertEquals("08:00-10:00", exam.time)
+        assertEquals("教1-101", exam.room)
+        assertEquals("07", exam.seat)
+        assertEquals("带耳机", exam.note)
+    }
+
+    @Test
+    fun `只公布开考时间或文字时段时保留原文`() {
+        val exams = QzTableParser.parseExams(listOf(
+            listOf("考试科目", "考试时间"),
+            listOf("英语", "2027年1月5日 09:00"),
+            listOf("物理", "另行通知"),
+        ))
+        assertEquals("09:00", exams.first().time)
+        assertEquals("另行通知", exams.last().time)
+        assertEquals("", exams.last().date)
+    }
+
+    @Test
+    fun `成绩表和暂无数据的合并单元格不能覆盖已有考试安排`() {
+        val grades = listOf(listOf("课程名称", "成绩", "录入时间"), listOf("高等数学", "90", "2027-01-05"))
+        val empty = listOf(listOf("序号", "课程名称", "考试时间"), List(3) { "暂无数据" })
+        assertTrue(QzTableParser.parseExams(grades).isEmpty())
+        assertTrue(QzTableParser.parseExams(empty).isEmpty())
     }
 
     @Test

@@ -68,6 +68,7 @@ data class AppSettings(
     val timetableWeekGrid: Boolean = false,
     // 保留旧版已保存的教务地址。同步界面会验证学校域名，并可回退到内置入口。
     val kbUrl: String = QzEndpoints.TIMETABLE,
+    val examUrl: String = QzEndpoints.EXAMS,
     val gradeUrl: String = QzEndpoints.GRADES,
     // 原先还有 classroomUrl（空闲教室页）。该功能已下线，设置项一并移除；
     // DataStore 里残留的 url_classroom 键不再读取，也不影响其它设置。
@@ -122,6 +123,7 @@ class SettingsStore(private val context: Context) {
             dynamicColor = p[KEY_DYNAMIC_COLOR] ?: true,
             timetableWeekGrid = p[KEY_TIMETABLE_WEEK_GRID] ?: false,
             kbUrl = p[KEY_KB_URL] ?: QzEndpoints.TIMETABLE,
+            examUrl = p[KEY_EXAM_URL] ?: QzEndpoints.EXAMS,
             gradeUrl = p[KEY_GRADE_URL] ?: QzEndpoints.GRADES,
             aiBaseUrl = p[KEY_AI_BASE_URL] ?: "",
             aiApiKey = p[KEY_AI_API_KEY] ?: "",
@@ -213,6 +215,7 @@ class SettingsStore(private val context: Context) {
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val KEY_TIMETABLE_WEEK_GRID = booleanPreferencesKey("timetable_week_grid")
         val KEY_KB_URL = stringPreferencesKey("url_kb")
+        val KEY_EXAM_URL = stringPreferencesKey("url_exam")
         val KEY_GRADE_URL = stringPreferencesKey("url_grade")
         // KEY_CLASSROOM_URL = stringPreferencesKey("url_classroom") 已随功能下线删除
         val KEY_AI_BASE_URL = stringPreferencesKey("ai_base_url")

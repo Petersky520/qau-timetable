@@ -29,8 +29,8 @@ object QzJs {
   }
 
   // 把单元格内容拆成若干「行」；带 title 的元素编码成 title + \u0001 + text
-  function cellText(td, timetable) {
-    if (!hasTitle(td)) {
+  function cellText(td, kind) {
+    if (kind === 'exam' || !hasTitle(td)) {
       var raw = (td.innerText !== undefined && td.innerText !== null) ? td.innerText : (td.textContent || '');
       var lines = raw.replace(/\r/g, '\n').split('\n');
       var out = [];
@@ -53,7 +53,7 @@ object QzJs {
           if (tag === 'br') { continue; }
           // 青农同一格的简版和详版会同时留在 DOM，网页只显示其中一份。
           // 直接遍历隐藏版会把两份内容拼接，导致第二门课串到第一门课的周次。
-          if (timetable && window.getComputedStyle(n).display === 'none') { continue; }
+          if (kind === 'kb' && window.getComputedStyle(n).display === 'none') { continue; }
           var title = n.getAttribute ? n.getAttribute('title') : null;
           var txt = norm(n.innerText !== undefined && n.innerText !== null ? n.innerText : (n.textContent || ''));
           if (!txt && n.children && n.children.length) { walk(n); continue; }
@@ -82,7 +82,7 @@ object QzJs {
   // "一门课占几小节"必须以 spans 为准，不能靠"相邻文本相同就合并"：
   // 强智如果在跨节的每一格里都写了节次（第1节 / 第2节），文本就不同，
   // 靠文本合并会把一门两节的课裂成两个单节。
-  function flatten(table, timetable) {
+  function flatten(table, kind) {
     var grid = [];
     var spanGrid = [];
     var trs = table.rows;
@@ -96,7 +96,7 @@ object QzJs {
         while (grid[r][c] !== undefined) { c++; }
         var rs = cell.rowSpan || 1;
         var cs = cell.colSpan || 1;
-        var text = cellText(cell, timetable);
+        var text = cellText(cell, kind);
         for (var i = 0; i < rs; i++) {
           var rr = r + i;
           if (!grid[rr]) { grid[rr] = []; }
@@ -152,11 +152,23 @@ object QzJs {
       var timetable = kind === 'kb';
       var best = null, bestData = null, bestScore = -1;
       for (var i = 0; i < tables.length; i++) {
-        var data = flatten(tables[i], timetable);
+        var data = flatten(tables[i], kind);
         var rows = data.rows;
         if (rows.length < 2) { continue; }
         var score = rows.length;
         if (timetable) { score = dayScore(rows) * 1000 + rows.length; }
+        // 查询条件和导航表可能比考试表更长。按表头定位，跳过表头前的标题行。
+        if (kind === 'exam') {
+          var header = rows.findIndex(function (row) {
+            var labels = row.join('|').replace(/\s/g, '');
+            return /课程|科目/.test(labels) && /日期|时间|时段|考场|座位|考试地点/.test(labels)
+              && !/成绩|绩点/.test(labels);
+          });
+          if (header < 0 || header === rows.length - 1) { continue; }
+          data.rows = rows.slice(header);
+          data.spans = data.spans.slice(header);
+          score = data.rows.length;
+        }
         if (score > bestScore) { bestScore = score; best = tables[i]; bestData = data; }
       }
       if (!bestData) {

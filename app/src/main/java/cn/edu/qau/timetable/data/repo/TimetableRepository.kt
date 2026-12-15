@@ -5,10 +5,12 @@ import cn.edu.qau.timetable.core.Campus
 import cn.edu.qau.timetable.core.Term
 import cn.edu.qau.timetable.data.db.AppDatabase
 import cn.edu.qau.timetable.data.model.CourseEventEntity
+import cn.edu.qau.timetable.data.model.ExamEntity
 import cn.edu.qau.timetable.data.model.GradeEntity
 import cn.edu.qau.timetable.data.model.TermEntity
 import cn.edu.qau.timetable.data.prefs.AppSettings
 import cn.edu.qau.timetable.data.prefs.SettingsStore
+import cn.edu.qau.timetable.data.qz.QzEndpoints.Target
 import cn.edu.qau.timetable.data.qz.QzPayload
 import cn.edu.qau.timetable.data.qz.QzTableParser
 import cn.edu.qau.timetable.domain.CourseEvent
@@ -31,6 +33,7 @@ class TimetableRepository(
 
     fun observeTerms(): Flow<List<TermEntity>> = db.termDao().observeAll()
     fun observeActiveTerm(): Flow<TermEntity?> = db.termDao().observeActive()
+    fun observeExams(termId: Long): Flow<List<ExamEntity>> = db.examDao().observeByTerm(termId)
     fun observeGrades(): Flow<List<GradeEntity>> = db.gradeDao().observeAll()
 
     fun observeCourses(termId: Long): Flow<List<CourseEvent>> =
@@ -190,8 +193,9 @@ class TimetableRepository(
 
         val result = try {
             when (payload.kind) {
-                "kb" -> ingestTimetable(payload, current)
-                "grade" -> ingestGrades(payload, current)
+                Target.TIMETABLE.key -> ingestTimetable(payload, current)
+                Target.EXAMS.key -> ingestExams(payload, current)
+                Target.GRADES.key -> ingestGrades(payload, current)
                 else -> IngestResult(0, "未知的抓取类型：${payload.kind}")
             }
         } catch (t: Throwable) {
@@ -202,7 +206,7 @@ class TimetableRepository(
         }
 
         // 数据变了，顺手把桌面小组件刷新掉（否则要等系统 30 分钟调度）
-        if (result.ok) {
+        if (result.ok && payload.kind != Target.EXAMS.key) {
             runCatching { TimetableWidgetProvider.refresh(context) }
         }
         return result
@@ -240,6 +244,27 @@ class TimetableRepository(
         }
         db.courseDao().replaceTerm(term.id, entities)
         return IngestResult(entities.size, "", termId = term.id)
+    }
+
+    private suspend fun ingestExams(p: QzPayload, current: AppSettings): IngestResult {
+        val items = QzTableParser.parseExams(p.rows)
+        if (items.isEmpty()) {
+            return IngestResult(0, "未找到考试安排。请在教务网页中查询本学期考试，再从菜单导入当前网页。")
+        }
+        val term = activeTermEntity() ?: ensureTerm(current)
+        val exams = items.map {
+            ExamEntity(
+                termId = term.id,
+                course = it.course,
+                date = it.date,
+                time = it.time,
+                room = it.room,
+                seat = it.seat,
+                note = it.note,
+            )
+        }
+        db.examDao().replaceTerm(term.id, exams)
+        return IngestResult(exams.size, termId = term.id)
     }
 
     private suspend fun ingestGrades(p: QzPayload, current: AppSettings): IngestResult {

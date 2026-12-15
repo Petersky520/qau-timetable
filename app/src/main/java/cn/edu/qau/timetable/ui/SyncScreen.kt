@@ -134,6 +134,7 @@ fun SyncScreen(
         val current = Uri.parse(view.url.orEmpty())
         val saved = when (target) {
             Target.TIMETABLE -> appSettings.kbUrl
+            Target.EXAMS -> appSettings.examUrl
             Target.GRADES -> appSettings.gradeUrl
         }
         val uri = Uri.parse(saved).takeIf(::isSchoolPage) ?: Uri.parse(QzEndpoints.defaultUrl(target))

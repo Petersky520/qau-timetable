@@ -77,3 +77,30 @@ test('uses the current visible version when the school shows the brief timetable
     '科学史', '周次(节次)' + separator + '16(周)', '(必修)', '教室' + separator + '城阳A107',
   ]);
 });
+
+function extractExams(tables) {
+  const window = {};
+  runInNewContext(extractor, {
+    window,
+    document: { getElementsByTagName: () => tables },
+    location: { href: 'https://example.test/exams' },
+  });
+  return JSON.parse(window.__qauExtract('exam'));
+}
+
+test('exam import skips a longer unrelated table and starts at the column headers', () => {
+  const row = (...labels) => ({ cells: labels.map((label) => element('TD', [text(label)])) });
+  const other = { rows: [row('课程名称', '成绩'), row('数学', '90'), row('物理', '85'), row('化学', '80')] };
+  const title = row('考试安排');
+  title.cells[0].colSpan = 3;
+  const course = element('SPAN', [text('英语')], { title: '课程名称' });
+  const exam = row('英语', '2027-01-05 08:00-10:00', 'A101');
+  exam.cells[0] = element('TD', [course]);
+  const result = extractExams([other, { rows: [title, row('课程名称', '考试时间', '考场'), exam] }]);
+  assert.equal(result.ok, true);
+  assert.equal(result.kind, 'exam');
+  assert.deepEqual(result.headers, ['课程名称', '考试时间', '考场']);
+  assert.deepEqual(result.rows[1], ['英语', '2027-01-05 08:00-10:00', 'A101']);
+  assert.equal(result.rowspans.length, result.rows.length);
+  assert.equal(extractExams([other]).ok, false);
+});

@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.School
@@ -70,6 +72,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import cn.edu.qau.timetable.data.qz.QzEndpoints.Target
 import cn.edu.qau.timetable.notify.ReminderReceiver
+import cn.edu.qau.timetable.ui.ExamsScreen
 import cn.edu.qau.timetable.ui.GradesScreen
 import cn.edu.qau.timetable.ui.KaoyanFeature
 import cn.edu.qau.timetable.ui.KaoyanHost
@@ -130,16 +133,14 @@ internal enum class Tab(
 ) {
     TIMETABLE("课表", Icons.Filled.DateRange, Icons.Outlined.DateRange, Target.TIMETABLE),
     TODAY("今日", Icons.Filled.Today, Icons.Outlined.Today, Target.TIMETABLE),
+    EXAMS("考试", Icons.AutoMirrored.Filled.Assignment, Icons.AutoMirrored.Outlined.Assignment, Target.EXAMS),
     GRADES("成绩", Icons.Filled.School, Icons.Outlined.School, Target.GRADES),
     KAOYAN("考研", Icons.Filled.AutoStories, Icons.Outlined.AutoStories, Target.TIMETABLE),
-
-    // 保留枚举值，以便 Android 能从旧版保存的界面状态恢复。
-    EXAMS("", Icons.Filled.DateRange, Icons.Outlined.DateRange, Target.TIMETABLE),
     ;
 
     companion object {
         fun available(hasKaoyan: Boolean = KaoyanFeature.hasKaoyan): List<Tab> =
-            entries.filter { it != EXAMS && (it != KAOYAN || hasKaoyan) }
+            entries.filter { it != KAOYAN || hasKaoyan }
     }
 }
 
@@ -278,7 +279,7 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
                             tabStates.SaveableStateProvider(visibleTab.name) {
                                 val sync = { openSync(visibleTab.syncTarget) }
                                 Column(Modifier.fillMaxSize()) {
-                                    if (visibleTab != Tab.TIMETABLE && visibleTab != Tab.EXAMS) {
+                                    if (visibleTab != Tab.TIMETABLE) {
                                         TopAppBar(
                                             title = { Text(visibleTab.label, style = MaterialTheme.typography.titleLarge) },
                                             actions = {
@@ -295,12 +296,13 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
                                         )
                                     }
                                     when (visibleTab) {
-                                        Tab.TIMETABLE, Tab.EXAMS -> TimetableScreen(
+                                        Tab.TIMETABLE -> TimetableScreen(
                                             vm,
                                             onSync = sync,
                                             onSettings = { openSettings() },
                                         )
                                         Tab.TODAY -> TodayScreen(vm, onSync = sync)
+                                        Tab.EXAMS -> ExamsScreen(vm, onSync = sync)
                                         Tab.GRADES -> GradesScreen(vm, onSync = sync)
                                         Tab.KAOYAN -> KaoyanHost(
                                             vm,

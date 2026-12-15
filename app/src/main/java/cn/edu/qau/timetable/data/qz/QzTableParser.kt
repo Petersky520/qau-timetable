@@ -539,25 +539,37 @@ object QzTableParser {
 
     fun parseExams(rows: List<List<String>>): List<ExamItem> {
         if (rows.size < 2) return emptyList()
-        val headers = rows[0].map { it.trim() }
+        val headers = rows.first().map { it.filterNot(Char::isWhitespace) }
         val iCourse = courseNameColumn(headers)
-        val iDate = headerIndexOf(headers, "日期", "时间", "考试时间")
-        val iRoom = headerIndexOf(headers, "考场", "地点", "教室")
+        val iDate = headerIndexOf(headers, "日期")
+        val iTime = headerIndexOf(headers, "时间", "时段")
+        val iRoom = headerIndexOf(headers, "考试地点", "考场名称", "考场地点", "教室名称")
+            .takeIf { it >= 0 } ?: headerIndexOf(headers, "考场", "地点", "教室")
         val iSeat = headerIndexOf(headers, "座位")
-        if (iCourse < 0 && iDate < 0) return emptyList()
+        val iNote = headerIndexOf(headers, "备注")
+        // 「导入当前网页」也可能在成绩页触发，不能只凭课程名覆盖已有安排。
+        if (iCourse < 0 || headerIndexOf(headers, "成绩", "绩点") >= 0) return emptyList()
+        if (iDate < 0 && iTime < 0 && iRoom < 0 && iSeat < 0) return emptyList()
 
-        return rows.drop(1).mapNotNull { r ->
-            val course = r.getOrNull(iCourse).orEmpty().trim()
-            if (course.isEmpty() && iCourse >= 0) return@mapNotNull null
-            val dateTime = r.getOrNull(iDate).orEmpty().trim()
+        val dateColumns = listOf(iDate, iTime).filter { it >= 0 }.distinct()
+        return rows.drop(1).mapNotNull { row ->
+            fun cell(index: Int) = row.getOrNull(index).orEmpty().trim()
+            val course = cell(iCourse)
+            // 网页常用一个跨整行的「暂无数据」单元格，展开后每列的值都会一样。
+            if (course.isBlank() || course == headers[iCourse] || row.all { it.isBlank() || it.trim() == course }) {
+                return@mapNotNull null
+            }
+            val dateTime = dateColumns.joinToString(" ") { cell(it) }.replace('：', ':')
             ExamItem(
                 course = course,
                 date = extractDate(dateTime),
-                time = extractTimeRange(dateTime),
-                room = r.getOrNull(iRoom).orEmpty().trim(),
-                seat = r.getOrNull(iSeat).orEmpty().trim(),
+                // 只有开考时间或用文字描述时，也保留教务给出的信息。
+                time = extractTimeRange(dateTime).ifBlank { DATE_RE.replace(dateTime, "").trim() },
+                room = cell(iRoom),
+                seat = cell(iSeat),
+                note = cell(iNote),
             )
-        }.filter { it.course.isNotEmpty() }
+        }.distinct()
     }
 
     fun parseGrades(rows: List<List<String>>): List<GradeItem> {
@@ -588,8 +600,8 @@ object QzTableParser {
 
     // ------------------------------------------------------------------ 小工具
 
-    internal val DATE_RE = Regex("""(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})""")
-    internal val TIME_RE = Regex("""(\d{1,2}:\d{2})\s*[-~～—–至]\s*(\d{1,2}:\d{2})""")
+    internal val DATE_RE = Regex("""(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})日?""")
+    internal val TIME_RE = Regex("""(\d{1,2}:\d{2})\s*[-~～—–至]+\s*(\d{1,2}:\d{2})""")
 
     fun extractDate(text: String): String {
         val m = DATE_RE.find(text) ?: return ""
@@ -601,6 +613,6 @@ object QzTableParser {
 
     fun extractTimeRange(text: String): String {
         val m = TIME_RE.find(text) ?: return ""
-        return "${m.groupValues[1]}-${m.groupValues[2]}"
+        return m.groupValues[1].padStart(5, '0') + "-" + m.groupValues[2].padStart(5, '0')
     }
 }

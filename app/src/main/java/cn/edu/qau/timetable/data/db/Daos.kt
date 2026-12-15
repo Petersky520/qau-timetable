@@ -73,7 +73,7 @@ interface CourseDao {
 
 @Dao
 interface ExamDao {
-    @Query("SELECT * FROM exams WHERE termId = :termId ORDER BY date")
+    @Query("SELECT * FROM exams WHERE termId = :termId ORDER BY date = '', date, time = '', time, id")
     fun observeByTerm(termId: Long): Flow<List<ExamEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
