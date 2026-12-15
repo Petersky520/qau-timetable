@@ -2,9 +2,6 @@ package cn.edu.qau.timetable.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -32,9 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -67,6 +62,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,7 +77,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -102,7 +99,7 @@ import cn.edu.qau.timetable.ui.motion.motionOf
 import cn.edu.qau.timetable.ui.theme.courseColorFor
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import kotlin.math.absoluteValue
+import kotlin.math.abs
 
 private data class CourseConflictGroup(
     val startPeriod: Int,
@@ -164,11 +161,12 @@ fun TimetableScreen(
     }
     val scrollScope = rememberCoroutineScope()
     val motionEnabled = LocalMotionEnabled.current
-    val pageSpring = motionOf(QauMotion.Spatial)
+    val pageSpring = motionOf(QauMotion.SpatialFast)
     val fade = motionOf(QauMotion.Effects)
     val fadeFast = motionOf(QauMotion.EffectsFast)
     val sizeSpring = motionOf(QauMotion.SpatialFast)
-    val displayWeek = pager.currentPage + 1
+    // 翻周时只移动页面，等吸附结束后再更新顶栏，避免中途重排。
+    val displayWeek = pager.settledPage + 1
 
     LaunchedEffect(pager, defaultWeek) {
         if (vm.weekOverride.value == 0 && pager.currentPage != defaultWeek - 1) {
@@ -183,8 +181,11 @@ fun TimetableScreen(
     fun scrollToWeek(week: Int) {
         val page = week.coerceIn(1, totalWeeks) - 1
         scrollScope.launch {
-            if (motionEnabled) pager.animateScrollToPage(page, animationSpec = pageSpring)
-            else pager.scrollToPage(page)
+            if (motionEnabled && abs(page - pager.currentPage) <= 1) {
+                pager.animateScrollToPage(page, animationSpec = pageSpring)
+            } else {
+                pager.scrollToPage(page)
+            }
         }
     }
 
@@ -196,8 +197,8 @@ fun TimetableScreen(
     Column(modifier.fillMaxSize()) {
         TimetableToolbar(
             week = displayWeek.takeIf { timetableLoaded && term != null && courses.isNotEmpty() },
-            canGoPrevious = pager.targetPage > 0,
-            canGoNext = pager.targetPage < totalWeeks - 1,
+            canGoPrevious = displayWeek > 1,
+            canGoNext = displayWeek < totalWeeks,
             canReturnToCurrent = currentWeek > 0 && displayWeek != currentWeek,
             isWeekGrid = isWeekGrid,
             onToggleView = { vm.setTimetableWeekGrid(!isWeekGrid) },
@@ -245,9 +246,22 @@ fun TimetableScreen(
 
         HorizontalPager(
             state = pager,
+            // 提前布局左右各一周，手指起滑时不必从头构建整张课表。
+            beyondViewportPageCount = 1,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             flingBehavior = PagerDefaults.flingBehavior(state = pager, snapAnimationSpec = pageSpring),
         ) { page ->
+            // 开始拖动时 Pager 还会预取第二个相邻页。等停稳或它真正可见时才构建。
+            val ready by remember(pager, page) {
+                derivedStateOf {
+                    abs(page - pager.settledPage) <= 1 ||
+                        abs(page - pager.currentPage - pager.currentPageOffsetFraction) < 1f
+                }
+            }
+            if (!ready) {
+                Spacer(Modifier.fillMaxSize())
+                return@HorizontalPager
+            }
             val week = page + 1
             val weekDays = remember(term, week, courses, overrides, periodCount) {
                 (1..7).map { dow ->
@@ -260,13 +274,7 @@ fun TimetableScreen(
 
             AnimatedContent(
                 targetState = isWeekGrid,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    if (motionEnabled) {
-                        val offset = ((pager.currentPage - page) + pager.currentPageOffsetFraction)
-                            .absoluteValue.coerceIn(0f, 1f)
-                        alpha = 1f - offset * 0.14f
-                    }
-                },
+                modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
                     (fadeIn(fade) + scaleIn(sizeSpring, initialScale = 0.985f)) togetherWith
                         (fadeOut(fadeFast) + scaleOut(sizeSpring, targetScale = 0.985f))
@@ -347,7 +355,6 @@ private fun TimetableToolbar(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val spatial = motionOf(QauMotion.SlideSpatialFast)
-    val layout = motionOf(QauMotion.LayoutFast)
     val enter = motionOf(QauMotion.Effects)
     val exit = motionOf(QauMotion.EffectsFast)
     Row(
@@ -395,8 +402,8 @@ private fun TimetableToolbar(
                 }
                 AnimatedVisibility(
                     visible = canReturnToCurrent,
-                    enter = expandHorizontally(layout, expandFrom = Alignment.Start) + fadeIn(enter),
-                    exit = shrinkHorizontally(layout, shrinkTowards = Alignment.Start) + fadeOut(exit),
+                    enter = fadeIn(enter),
+                    exit = fadeOut(exit),
                 ) {
                     TextButton(
                         onClick = onCurrent,
@@ -458,45 +465,30 @@ private fun DayListView(
     onCourseClick: (DaySchedule, CourseConflictGroup, CourseEvent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val listState = rememberLazyListState()
-    val motionEnabled = LocalMotionEnabled.current
-    LaunchedEffect(selectedDay, motionEnabled) {
-        val index = selectedDay - 1
-        if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
-            if (motionEnabled) listState.animateScrollToItem(index) else listState.scrollToItem(index)
-        }
-    }
-    val color = motionOf(QauMotion.ColorEffects)
     val fade = motionOf(QauMotion.Effects)
     val fadeFast = motionOf(QauMotion.EffectsFast)
     val spatial = motionOf(QauMotion.SlideSpatialFast)
     val layoutSign = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     Column(modifier.fillMaxWidth()) {
-        LazyRow(
-            state = listState,
-            contentPadding = PaddingValues(horizontal = 16.dp),
+        // 固定七天无需嵌套横向 LazyRow，把横滑手势交给翻周。
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(weekDays, key = { it.dayOfWeek }) { item ->
+            weekDays.forEach { item ->
                 val selected = item.dayOfWeek == selectedDay
                 val colors = MaterialTheme.colorScheme
-                val background by animateColorAsState(
-                    if (selected) colors.primary else colors.surfaceContainer, color, label = "Selected day",
-                )
-                val foreground by animateColorAsState(
-                    if (selected) colors.onPrimary else colors.onSurface, color, label = "Day text",
-                )
                 Surface(
                     selected = selected,
                     onClick = { onSelectDay(item.dayOfWeek) },
                     shape = MaterialTheme.shapes.large,
-                    color = background,
-                    contentColor = foreground,
-                    modifier = Modifier.widthIn(min = 48.dp),
+                    color = if (selected) colors.primary else colors.surfaceContainer,
+                    contentColor = if (selected) colors.onPrimary else colors.onSurface,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(if (item.date == today) "今天" else DayOverrides.labelOf(item.dayOfWeek), style = MaterialTheme.typography.labelMedium)
-                        Text("${item.date.monthValue}/${item.date.dayOfMonth}", style = MaterialTheme.typography.titleSmall)
+                        Text("${item.date.monthValue}/${item.date.dayOfMonth}", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
             }
@@ -739,25 +731,21 @@ private fun WeekGridDayColumn(
     val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
     val sectionDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
 
+    // 分隔线只参与绘制，不为每一格创建布局和测量节点。
     Box(
-        modifier = modifier.background(columnBg),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        modifier = modifier.background(columnBg).drawBehind {
+            val step = slotHeight.toPx()
             for (period in 1..periodCount) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(slotHeight),
-                ) {
-                    HorizontalDivider(
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        thickness = if (period == 4 || period == 8) 1.dp else 0.5.dp,
-                        color = if (period == 4 || period == 8) sectionDividerColor else dividerColor,
-                    )
-                }
+                val section = period == 4 || period == 8
+                val stroke = if (section) 1.dp.toPx() else 0.5.dp.toPx()
+                val y = step * period - stroke / 2
+                drawLine(
+                    if (section) sectionDividerColor else dividerColor,
+                    Offset(0f, y), Offset(size.width, y), stroke,
+                )
             }
-        }
-
+        },
+    ) {
         if (isHoliday && day.groups.isEmpty()) {
             Text(
                 text = "放\n假",

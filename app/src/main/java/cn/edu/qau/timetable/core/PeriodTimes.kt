@@ -9,9 +9,9 @@ data class ClassPeriod(
     val start: LocalTime,
     val end: LocalTime,
 ) {
-    val startText: String get() = start.format(HM)
-    val endText: String get() = end.format(HM)
-    val rangeText: String get() = "$startText-$endText"
+    val startText: String = start.format(HM)
+    val endText: String = end.format(HM)
+    val rangeText: String = "$startText-$endText"
 
     companion object {
         private val HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

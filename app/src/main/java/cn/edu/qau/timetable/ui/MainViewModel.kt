@@ -17,6 +17,8 @@ import cn.edu.qau.timetable.data.repo.TimetableRepository
 import cn.edu.qau.timetable.domain.CourseEvent
 import cn.edu.qau.timetable.notify.ReminderScheduler
 import cn.edu.qau.timetable.notify.SilenceScheduler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -274,7 +276,7 @@ class MainViewModel(
             // viewModelScope 里的异常如果没有被捕获，会直接杀掉进程。
             // 所有 launch 体都必须自带兜底。
             val result = try {
-                repo.ingest(payload, settings.value)
+                withContext(Dispatchers.Default) { repo.ingest(payload, settings.value) }
             } catch (t: Throwable) {
                 cn.edu.qau.timetable.data.repo.TimetableRepository.IngestResult(
                     0,

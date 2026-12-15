@@ -104,3 +104,16 @@ test('exam import skips a longer unrelated table and starts at the column header
   assert.equal(result.rowspans.length, result.rows.length);
   assert.equal(extractExams([other]).ok, false);
 });
+
+test('automatic timetable detection reads visible same-origin frames and skips non-timetables', () => {
+  const row = (...labels) => ({ cells: labels.map((label) => element('TD', [text(label)])) });
+  const menu = { rows: [row('查询', '成绩'), row('统计', '英语')] };
+  const timetable = { rows: [row('节次', '星期一', '星期二', '星期三'), row('第1节', '英语', '', '')] };
+  const window = { frames: [{ get frameElement() { throw new Error('cross origin'); } }] };
+  runInNewContext(extractor, { window, document: { getElementsByTagName: () => [menu] }, location: { href: 'https://example.test/' } });
+  assert.equal(JSON.parse(window.__qauExtract('kb', true)).ok, false);
+  window.frames.push({frameElement: {getClientRects: () => [1]}, document: {getElementsByTagName: () => [timetable]}});
+  const result = JSON.parse(window.__qauExtract('kb', true));
+  assert.equal(result.ok, true);
+  assert.equal(result.rows[1][1], '英语');
+});

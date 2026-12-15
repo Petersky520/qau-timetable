@@ -53,7 +53,7 @@ object QzJs {
           if (tag === 'br') { continue; }
           // 青农同一格的简版和详版会同时留在 DOM，网页只显示其中一份。
           // 直接遍历隐藏版会把两份内容拼接，导致第二门课串到第一门课的周次。
-          if (kind === 'kb' && window.getComputedStyle(n).display === 'none') { continue; }
+          if (kind === 'kb' && (td.ownerDocument ? td.ownerDocument.defaultView : window).getComputedStyle(n).display === 'none') { continue; }
           var title = n.getAttribute ? n.getAttribute('title') : null;
           var txt = norm(n.innerText !== undefined && n.innerText !== null ? n.innerText : (n.textContent || ''));
           if (!txt && n.children && n.children.length) { walk(n); continue; }
@@ -131,21 +131,32 @@ object QzJs {
   }
 
   function dayScore(rows) {
-    var keys = ['星期一','星期二','星期三','星期四','星期五','星期六','星期日','周一','周二','周三','周四','周五','周六','周日'];
-    var n = 0;
+    var best = 0;
     for (var r = 0; r < rows.length && r < 6; r++) {
+      var days = {};
       for (var c = 0; c < rows[r].length; c++) {
-        for (var k = 0; k < keys.length; k++) {
-          if (String(rows[r][c]).indexOf(keys[k]) >= 0) { n++; }
-        }
+        var match = /(?:星期|周|礼拜)([一二三四五六日天])/.exec(rows[r][c]);
+        if (match) { days[match[1] === '天' ? '日' : match[1]] = true; }
       }
+      best = Math.max(best, Object.keys(days).length);
     }
-    return n;
+    return best;
   }
 
-  window.__qauExtract = function (kind) {
+  window.__qauExtract = function (kind, requireWeekdays) {
     try {
-      var tables = document.getElementsByTagName('table');
+      // 教务菜单有时在同源 iframe 里展示课表。只读浏览器准许访问的可见页面。
+      var tables = Array.from(document.getElementsByTagName('table'));
+      if (kind === 'kb' && window.frames) {
+        for (var f = 0; f < window.frames.length; f++) {
+          try {
+            var frame = window.frames[f];
+            if (frame.frameElement && frame.frameElement.getClientRects().length) {
+              tables = tables.concat(Array.from(frame.document.getElementsByTagName('table')));
+            }
+          } catch (ignored) { /* 跨域页面由浏览器隔离 */ }
+        }
+      }
       if (!tables.length) {
         return JSON.stringify({ ok: false, error: '页面上没有找到任何表格' });
       }
@@ -156,7 +167,11 @@ object QzJs {
         var rows = data.rows;
         if (rows.length < 2) { continue; }
         var score = rows.length;
-        if (timetable) { score = dayScore(rows) * 1000 + rows.length; }
+        if (timetable) {
+          var days = dayScore(rows);
+          if (requireWeekdays && days < 3) { continue; }
+          score = days * 1000 + rows.length;
+        }
         // 查询条件和导航表可能比考试表更长。按表头定位，跳过表头前的标题行。
         if (kind === 'exam') {
           var header = rows.findIndex(function (row) {

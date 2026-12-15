@@ -8,11 +8,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -53,8 +51,10 @@ import cn.edu.qau.timetable.data.qz.QzEndpoints
 import cn.edu.qau.timetable.data.qz.QzEndpoints.Target
 import cn.edu.qau.timetable.data.qz.QzJs
 import cn.edu.qau.timetable.data.qz.QzJson
-import cn.edu.qau.timetable.ui.motion.QauMotion
-import cn.edu.qau.timetable.ui.motion.motionOf
+import cn.edu.qau.timetable.data.qz.QzPayload
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import org.json.JSONTokener
 
@@ -74,6 +74,7 @@ fun SyncScreen(
 ) {
     val appSettings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val inputCompat = remember(context) {
         context.assets.open("web/login-input-compat.js").bufferedReader().use { it.readText() }
     }
@@ -81,55 +82,63 @@ fun SyncScreen(
     var web by remember { mutableStateOf<WebView?>(null) }
     var request by remember { mutableStateOf<SyncRequest?>(null) }
     var pageLoading by remember { mutableStateOf(true) }
-    var pageFailed by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var forbidden by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("在教务页面登录后，即可同步所选数据。") }
+    var fileStatus by remember { mutableStateOf<String?>(null) }
 
-    fun importPage(view: WebView, selected: Target, pageUrl: String) {
+    fun ingest(payload: QzPayload, selected: Target, fromFile: Boolean = false) {
+        importing = true
+        vm.ingest(payload) { ok, message ->
+            importing = false
+            if (fromFile) fileStatus = message
+            else status = if (ok) "${selected.label}同步完成 · $message" else message
+        }
+    }
+
+    fun importPage(view: WebView, selected: Target, pageUrl: String, ifMissing: (() -> Unit)? = null) {
         importing = true
         status = "正在读取${selected.label}…"
         val script = QzJs.EXTRACT_FN + """
             (function() {
                 if (document.querySelector('input[type="password"], #pd')) return 'login';
-                return window.__qauExtract('${selected.key}');
+                return window.__qauExtract('${selected.key}', ${ifMissing != null});
             })();
         """.trimIndent()
         view.evaluateJavascript(script) { encoded ->
             if (web !== view) return@evaluateJavascript
-            if (view.url != pageUrl || pageLoading || pageFailed) {
+            scope.launch {
+                val payload = withContext(Dispatchers.Default) {
+                    val raw = runCatching { JSONTokener(encoded.orEmpty()).nextValue() as? String }.getOrNull()
+                    if (raw == "login") null else QzJson.parse(raw)
+                }
                 importing = false
-                status = "网页已切换，请在加载完成后重新同步。"
-                return@evaluateJavascript
-            }
-            val raw = runCatching { JSONTokener(encoded.orEmpty()).nextValue() as? String }.getOrNull()
-            if (raw == "login") {
-                importing = false
-                status = "请先登录教务系统，再点同步。"
-                return@evaluateJavascript
-            }
-            val payload = QzJson.parse(raw)
-            if (!payload.ok || payload.kind != selected.key) {
-                importing = false
-                status = "未找到${selected.label}表格。可在网页中手动打开对应页面，再从菜单导入当前页。"
-                return@evaluateJavascript
-            }
-            vm.ingest(payload) { ok, message ->
-                if (web === view) {
-                    importing = false
-                    status = if (ok) "${selected.label}同步完成 · $message" else message
+                if (web !== view || view.url != pageUrl || pageLoading || failure != null) {
+                    status = "网页已切换，请在加载完成后重新同步。"
+                } else if (payload == null) {
+                    status = "请先登录教务系统，再点同步。"
+                } else if (!payload.ok || payload.kind != selected.key) {
+                    if (ifMissing != null) ifMissing()
+                    else status = "未找到${selected.label}表格。可在网页中手动打开对应页面，再从菜单导入当前页。"
+                } else {
+                    ingest(payload, selected)
                 }
             }
         }
     }
 
     fun load(url: String) {
-        pageFailed = false
+        fileStatus = null
+        failure = null
+        forbidden = false
         pageLoading = true
         web?.loadUrl(url)
     }
 
     fun sync() {
+        fileStatus = null
         val view = web ?: return
         val current = Uri.parse(view.url.orEmpty())
         val saved = when (target) {
@@ -137,13 +146,21 @@ fun SyncScreen(
             Target.EXAMS -> appSettings.examUrl
             Target.GRADES -> appSettings.gradeUrl
         }
-        val uri = Uri.parse(saved).takeIf(::isSchoolPage) ?: Uri.parse(QzEndpoints.defaultUrl(target))
-        if (!pageFailed && current == uri) {
-            importPage(view, target, current.toString())
-        } else {
+        val configured = Uri.parse(saved).takeIf(::isSchoolPage) ?: Uri.parse(QzEndpoints.defaultUrl(target))
+        // 登录后若已跳到 HTTPS，同一教务主机的请求保持 HTTPS 和当前会话。
+        val uri = if (current.scheme == "https" && current.host == configured.host) {
+            configured.buildUpon().scheme("https").build()
+        } else configured
+        fun openTarget() {
             request = SyncRequest(target, uri)
             status = "正在打开${target.label}页面…"
             load(uri.toString())
+        }
+        when {
+            isSchoolPage(current) && current.host == uri.host && current.path == uri.path -> importPage(view, target, current.toString())
+            target == Target.TIMETABLE && isSchoolPage(current) ->
+                importPage(view, target, current.toString(), ::openTarget)
+            else -> openTarget()
         }
     }
 
@@ -153,8 +170,7 @@ fun SyncScreen(
             web?.stopLoading()
             request = null
             pageLoading = false
-            pageFailed = true
-            status = "教务页面加载超时，请重试。"
+            failure = "教务页面加载超时，请重试。"
         }
     }
 
@@ -181,7 +197,9 @@ fun SyncScreen(
                         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                             if (web !== view) return
                             pageLoading = true
-                            pageFailed = false
+                            fileStatus = null
+                            failure = null
+                            forbidden = false
                         }
 
                         override fun onPageCommitVisible(view: WebView, url: String) {
@@ -191,7 +209,7 @@ fun SyncScreen(
                         }
 
                         override fun onPageFinished(view: WebView, url: String) {
-                            if (web !== view || view.url != url || pageFailed) return
+                            if (web !== view || view.url != url || failure != null) return
                             pageLoading = false
                             val location = Uri.parse(url)
                             if (isSchoolPage(location)) view.evaluateJavascript(inputCompat, null)
@@ -207,11 +225,16 @@ fun SyncScreen(
                             }
                         }
 
-                        private fun pageError() {
+                        private fun pageError(code: Int? = null) {
                             request = null
                             pageLoading = false
-                            pageFailed = true
-                            status = "教务页面加载失败，请检查网络后重试。"
+                            forbidden = code == 403
+                            failure = when (code) {
+                                403 -> "教务系统拒绝访问（403）。请连接校园网或使用学校授权的校外访问服务后重试。"
+                                401 -> "登录已失效，请返回教务首页重新登录。"
+                                null -> "教务页面加载失败，请检查网络后重试。"
+                                else -> "教务页面加载失败（HTTP $code），请稍后重试。"
+                            }
                         }
 
                         override fun onReceivedError(
@@ -227,7 +250,7 @@ fun SyncScreen(
                             request: WebResourceRequest,
                             errorResponse: WebResourceResponse,
                         ) {
-                            if (web === view && request.isForMainFrame) pageError()
+                            if (web === view && request.isForMainFrame) pageError(errorResponse.statusCode)
                         }
                     }
                     web = this
@@ -240,13 +263,9 @@ fun SyncScreen(
                 view.destroy()
             },
         )
-        val progressLayout = motionOf(QauMotion.LayoutFast)
-        AnimatedVisibility(
-            visible = pageLoading || importing,
-            enter = expandVertically(progressLayout) + fadeIn(motionOf(QauMotion.Effects)),
-            exit = shrinkVertically(progressLayout) + fadeOut(motionOf(QauMotion.EffectsFast)),
-        ) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+        // 保留固定高度，加载状态改变时不逐帧重排 WebView。
+        Box(Modifier.fillMaxWidth().height(4.dp)) {
+            if (pageLoading || importing) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(
@@ -258,6 +277,7 @@ fun SyncScreen(
                         SegmentedButton(
                             selected = target == item,
                             onClick = {
+                                fileStatus = null
                                 target = item
                                 status = "在教务页面登录后，即可同步所选数据。"
                             },
@@ -268,7 +288,7 @@ fun SyncScreen(
                     }
                 }
                 Text(
-                    status,
+                    fileStatus ?: failure ?: status,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -276,14 +296,24 @@ fun SyncScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            if (pageFailed) load(web?.url?.takeIf(String::isNotBlank) ?: QzEndpoints.HOME)
+                            if (forbidden) load(QzEndpoints.HOME)
+                            else if (failure != null) load(web?.url?.takeIf(String::isNotBlank) ?: QzEndpoints.HOME)
                             else sync()
                         },
                         enabled = web != null && !pageLoading && !importing,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Filled.Sync, null, Modifier.padding(end = 8.dp))
-                        Text(if (pageFailed) "重新加载" else "同步${target.label}")
+                        Text(when {
+                            forbidden -> "重试教务首页"
+                            failure != null -> "重新加载"
+                            else -> "同步${target.label}"
+                        })
+                    }
+                    if (target == Target.TIMETABLE) {
+                        SavedTimetableButton(enabled = !importing && request == null) {
+                            ingest(it, Target.TIMETABLE, fromFile = true)
+                        }
                     }
                     Column {
                         IconButton(onClick = { menu = true }, enabled = !importing && !pageLoading) {
@@ -293,7 +323,7 @@ fun SyncScreen(
                             val current = web?.url
                             DropdownMenuItem(
                                 text = { Text("导入当前网页") },
-                                enabled = current != null && !pageFailed && isSchoolPage(Uri.parse(current)),
+                                enabled = current != null && failure == null && isSchoolPage(Uri.parse(current)),
                                 onClick = {
                                     menu = false
                                     val view = web

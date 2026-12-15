@@ -208,6 +208,8 @@ object QzTableParser {
         return DayColumns(fallback, -1)
     }
 
+    internal fun hasWeekdays(row: List<String>): Boolean = row.mapNotNull(::dayOf).distinct().size >= 3
+
     private fun dayOf(cell: String): Int? {
         val t = cell.trim()
         if (t.isEmpty() || t.length > 6) return null

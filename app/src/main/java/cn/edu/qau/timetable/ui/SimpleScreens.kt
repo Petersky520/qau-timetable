@@ -44,8 +44,6 @@ import cn.edu.qau.timetable.data.model.GradeEntity
 import cn.edu.qau.timetable.domain.CourseEvent
 import cn.edu.qau.timetable.domain.coursesOn
 import cn.edu.qau.timetable.domain.nextCourseDay
-import cn.edu.qau.timetable.ui.motion.rememberEntranceWindow
-import cn.edu.qau.timetable.ui.motion.staggeredAppear
 import java.time.LocalDate
 
 private val WEEKDAY_CN = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -225,15 +223,12 @@ fun GradesScreen(vm: MainViewModel, modifier: Modifier = Modifier, onSync: (() -
     val stats = data.stats
     val rows = data.rows
 
-    val entrance = rememberEntranceWindow(rows.size)
-
     Column(modifier.fillMaxSize()) {
         // ------------------------------------------------ 总览
         Card(
             Modifier
                 .fillMaxWidth()
-                .padding(12.dp)
-                .staggeredAppear(0, animate = entrance),
+                .padding(12.dp),
             shape = MaterialTheme.shapes.extraLarge,
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
         ) {
@@ -292,10 +287,10 @@ fun GradesScreen(vm: MainViewModel, modifier: Modifier = Modifier, onSync: (() -
                         is GradeRow.Course -> "course"
                     }
                 },
-            ) { index, row ->
+            ) { _, row ->
                 when (row) {
-                    is GradeRow.Term -> TermHeader(row, index, entrance)
-                    is GradeRow.Course -> GradeCourseCard(row.entity, index, entrance)
+                    is GradeRow.Term -> TermHeader(row)
+                    is GradeRow.Course -> GradeCourseCard(row.entity)
                 }
             }
         }
@@ -311,12 +306,11 @@ private fun GradeStat(label: String, value: String, modifier: Modifier = Modifie
 }
 
 @Composable
-private fun TermHeader(row: GradeRow.Term, index: Int, animate: Boolean) {
+private fun TermHeader(row: GradeRow.Term) {
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 2.dp)
-            .staggeredAppear(index + 1, animate = animate),
+            .padding(top = 10.dp, bottom = 2.dp),
     ) {
         Text(
             row.name,
@@ -335,9 +329,9 @@ private fun TermHeader(row: GradeRow.Term, index: Int, animate: Boolean) {
 }
 
 @Composable
-private fun GradeCourseCard(g: GradeEntity, index: Int, animate: Boolean) {
+private fun GradeCourseCard(g: GradeEntity) {
     Card(
-        Modifier.fillMaxWidth().staggeredAppear(index + 1, animate = animate),
+        Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(Modifier.padding(16.dp)) {

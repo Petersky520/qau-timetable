@@ -11,10 +11,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.rememberTransition
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
@@ -185,11 +186,7 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
     val scope = rememberCoroutineScope()
     val pageState = remember { SeekableTransitionState(page) }
     val pageTransition = rememberTransition(pageState, label = "App page")
-    val spatial = motionOf(QauMotion.SlideSpatial)
     val fastSpatial = motionOf(QauMotion.SlideSpatialFast)
-    val fade = motionOf(QauMotion.Effects)
-    val fastFade = motionOf(QauMotion.EffectsFast)
-    val scale = motionOf(QauMotion.SpatialFast)
     val iconScale = motionOf(QauMotion.ScaleSpringy)
     val layoutSign = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
 
@@ -210,14 +207,13 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
     Box(Modifier.fillMaxSize().imePadding()) {
         pageTransition.AnimatedContent(
             transitionSpec = {
-                if (targetState == Page.HOME) {
-                    ((fadeIn(fade) + scaleIn(scale, initialScale = 0.99f)) togetherWith
-                        (slideOutHorizontally(spatial) { layoutSign * it / 3 } + fadeOut(fastFade)))
+                (if (targetState == Page.HOME) {
+                    (EnterTransition.None togetherWith
+                        slideOutHorizontally(fastSpatial) { layoutSign * it })
                         .apply { targetContentZIndex = -1f }
                 } else {
-                    (slideInHorizontally(spatial) { layoutSign * it / 3 } + fadeIn(fade)) togetherWith
-                        (scaleOut(scale, targetScale = 0.99f) + fadeOut(fastFade))
-                }
+                    slideInHorizontally(fastSpatial) { layoutSign * it } togetherWith ExitTransition.KeepUntilTransitionsFinished
+                }).using(null)
             },
         ) { visiblePage ->
             Scaffold(
@@ -265,20 +261,30 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
                                 windowInsets = WindowInsets(0, 0, 0, 0),
                             )
                             if (visiblePage == Page.SETTINGS) SettingsScreen(vm, openAdvanced = settingsAdvanced)
-                            else SyncScreen(vm, initialTarget = target)
+                            else if (pageTransition.currentState == Page.SYNC) {
+                                // WebView 首次创建较重，等滑入结束后再初始化。
+                                SyncScreen(vm, initialTarget = target)
+                            } else {
+                                androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
                         }
-                        Page.HOME -> AnimatedContent(
-                            targetState = tab,
-                            transitionSpec = {
-                                val direction = if (targetState.ordinal > initialState.ordinal) layoutSign else -layoutSign
-                                (slideInHorizontally(fastSpatial) { direction * it / 16 } + fadeIn(fade)) togetherWith
-                                    (slideOutHorizontally(fastSpatial) { -direction * it / 16 } + fadeOut(fastFade))
-                            },
-                            label = "Main tab",
-                        ) { visibleTab ->
+                        Page.HOME -> {
+                            val visibleTab = tab
+                            // 仅平移新页面，避免快速连点时同时保留、测量多棵列表。
+                            var previousTab by remember { mutableStateOf(tab) }
+                            val slide = remember(tab) {
+                                val direction = tab.ordinal.compareTo(previousTab.ordinal)
+                                Animatable(if (motionEnabled) direction.toFloat() else 0f)
+                            }
+                            LaunchedEffect(tab) {
+                                previousTab = tab
+                                if (slide.value != 0f) slide.animateTo(0f, QauMotion.SpatialFast)
+                            }
                             tabStates.SaveableStateProvider(visibleTab.name) {
                                 val sync = { openSync(visibleTab.syncTarget) }
-                                Column(Modifier.fillMaxSize()) {
+                                Column(Modifier.fillMaxSize().graphicsLayer {
+                                    translationX = layoutSign * slide.value * 16.dp.toPx()
+                                }) {
                                     if (visibleTab != Tab.TIMETABLE) {
                                         TopAppBar(
                                             title = { Text(visibleTab.label, style = MaterialTheme.typography.titleLarge) },
