@@ -27,16 +27,14 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Today
-import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.DateRange
-import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Today
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -57,6 +55,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -70,14 +69,16 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import cn.edu.qau.timetable.data.qz.QzEndpoints.Target
 import cn.edu.qau.timetable.notify.ReminderReceiver
+import cn.edu.qau.timetable.ui.ExamsScreen
 import cn.edu.qau.timetable.ui.GradesScreen
-import cn.edu.qau.timetable.ui.KaoyanFeature
-import cn.edu.qau.timetable.ui.KaoyanHost
 import cn.edu.qau.timetable.ui.MainViewModel
+import cn.edu.qau.timetable.ui.MoreFeature
+import cn.edu.qau.timetable.ui.MoreScreen
 import cn.edu.qau.timetable.ui.SettingsScreen
 import cn.edu.qau.timetable.ui.SyncScreen
 import cn.edu.qau.timetable.ui.TimetableScreen
 import cn.edu.qau.timetable.ui.TodayScreen
+import cn.edu.qau.timetable.ui.kaoyan.KaoyanScreen
 import cn.edu.qau.timetable.ui.motion.LocalMotionEnabled
 import cn.edu.qau.timetable.ui.motion.QauMotion
 import cn.edu.qau.timetable.ui.motion.motionOf
@@ -100,7 +101,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         ReminderReceiver.ensureChannel(this)
-        if (savedInstanceState == null && intent.action == ACTION_SHOW_TODAY) todayRequest++
+        if (savedInstanceState == null && intent.action == ACTION_SHOW_TODAY) {
+            todayRequest++
+        }
 
         setContent {
             val settings by vm.settings.collectAsStateWithLifecycle()
@@ -130,20 +133,22 @@ internal enum class Tab(
 ) {
     TIMETABLE("课表", Icons.Filled.DateRange, Icons.Outlined.DateRange, Target.TIMETABLE),
     TODAY("今日", Icons.Filled.Today, Icons.Outlined.Today, Target.TIMETABLE),
-    GRADES("成绩", Icons.Filled.School, Icons.Outlined.School, Target.GRADES),
-    KAOYAN("考研", Icons.Filled.AutoStories, Icons.Outlined.AutoStories, Target.TIMETABLE),
-
-    // 保留枚举值，以便 Android 能从旧版保存的界面状态恢复。
-    EXAMS("", Icons.Filled.DateRange, Icons.Outlined.DateRange, Target.TIMETABLE),
+    MORE("更多", Icons.Filled.Widgets, Icons.Outlined.Widgets, Target.TIMETABLE),
     ;
 
     companion object {
-        fun available(hasKaoyan: Boolean = KaoyanFeature.hasKaoyan): List<Tab> =
-            entries.filter { it != EXAMS && (it != KAOYAN || hasKaoyan) }
+        fun available(): List<Tab> = entries.toList()
     }
 }
 
-private enum class Page { HOME, SETTINGS, SYNC }
+private enum class Page {
+    HOME,
+    SETTINGS,
+    SYNC,
+    EXAMS,
+    GRADES,
+    KAOYAN,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,27 +156,60 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
     val tabs = remember { Tab.available() }
     var selectedTab by rememberSaveable { mutableStateOf(Tab.TIMETABLE) }
     val tab = selectedTab.takeIf { it in tabs } ?: Tab.TIMETABLE
-    var page by rememberSaveable { mutableStateOf(Page.HOME) }
+    val pageStackSaver = remember {
+        listSaver<List<Page>, String>(
+            save = { list -> list.map { it.name } },
+            restore = { saved ->
+                saved.mapNotNull { name -> Page.entries.firstOrNull { it.name == name } }
+                    .ifEmpty { listOf(Page.HOME) }
+            },
+        )
+    }
+    var pageStack by rememberSaveable(stateSaver = pageStackSaver) { mutableStateOf(listOf(Page.HOME)) }
+    val page = pageStack.lastOrNull() ?: Page.HOME
+    var lastPopped by remember { mutableStateOf(false) }
     var target by rememberSaveable { mutableStateOf(Target.TIMETABLE) }
     var settingsAdvanced by rememberSaveable { mutableStateOf(false) }
     val tabStates = rememberSaveableStateHolder()
     val snackbar = remember { SnackbarHostState() }
     val toast by vm.toast.collectAsStateWithLifecycle()
 
+    fun pushPage(next: Page) {
+        if (pageStack.lastOrNull() == next) return
+        lastPopped = false
+        pageStack = pageStack + next
+    }
+
+    fun popPage() {
+        if (pageStack.size > 1) {
+            lastPopped = true
+            pageStack = pageStack.dropLast(1)
+        }
+    }
+
     fun openSync(syncTarget: Target) {
         target = syncTarget
-        page = Page.SYNC
+        pushPage(Page.SYNC)
     }
 
     fun openSettings(advanced: Boolean = false) {
         settingsAdvanced = advanced
-        page = Page.SETTINGS
+        pushPage(Page.SETTINGS)
+    }
+
+    fun openMoreFeature(feature: MoreFeature) {
+        when (feature) {
+            MoreFeature.EXAMS -> pushPage(Page.EXAMS)
+            MoreFeature.GRADES -> pushPage(Page.GRADES)
+            MoreFeature.KAOYAN -> pushPage(Page.KAOYAN)
+        }
     }
 
     LaunchedEffect(todayRequest) {
         if (todayRequest > 0) {
             selectedTab = Tab.TODAY
-            page = Page.HOME
+            lastPopped = true
+            pageStack = listOf(Page.HOME)
         }
     }
     LaunchedEffect(toast) {
@@ -180,6 +218,7 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
             vm.clearToast()
         }
     }
+
     val motionEnabled = LocalMotionEnabled.current
     val scope = rememberCoroutineScope()
     val pageState = remember { SeekableTransitionState(page) }
@@ -193,13 +232,13 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
     val layoutSign = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
 
     LaunchedEffect(page) { pageState.animateTo(page) }
-    PredictiveBackHandler(enabled = page != Page.HOME) { events ->
-        // Home is the only parent of these two screens. Seek it underneath the outgoing page.
+    val parentPage = if (pageStack.size > 1) pageStack[pageStack.size - 2] else Page.HOME
+    PredictiveBackHandler(enabled = pageStack.size > 1) { events ->
         try {
             events.collect { event ->
-                if (motionEnabled) pageState.seekTo(event.progress, Page.HOME)
+                if (motionEnabled) pageState.seekTo(event.progress, parentPage)
             }
-            page = Page.HOME
+            popPage()
         } catch (cancelled: CancellationException) {
             scope.launch { pageState.animateTo(page) }
             throw cancelled
@@ -209,7 +248,8 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
     Box(Modifier.fillMaxSize().imePadding()) {
         pageTransition.AnimatedContent(
             transitionSpec = {
-                if (targetState == Page.HOME) {
+                val isReturning = lastPopped || targetState == Page.HOME
+                if (isReturning) {
                     ((fadeIn(fade) + scaleIn(scale, initialScale = 0.99f)) togetherWith
                         (slideOutHorizontally(spatial) { layoutSign * it / 3 } + fadeOut(fastFade)))
                         .apply { targetContentZIndex = -1f }
@@ -257,7 +297,7 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
                             TopAppBar(
                                 title = { Text(if (visiblePage == Page.SETTINGS) "设置" else "教务同步") },
                                 navigationIcon = {
-                                    IconButton(onClick = { page = Page.HOME }) {
+                                    IconButton(onClick = { popPage() }) {
                                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
                                     }
                                 },
@@ -266,6 +306,71 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
                             if (visiblePage == Page.SETTINGS) SettingsScreen(vm, openAdvanced = settingsAdvanced)
                             else SyncScreen(vm, initialTarget = target)
                         }
+
+                        Page.EXAMS -> Column(Modifier.fillMaxSize()) {
+                            TopAppBar(
+                                title = { Text("考试", style = MaterialTheme.typography.titleLarge) },
+                                navigationIcon = {
+                                    IconButton(onClick = { popPage() }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                                    }
+                                },
+                                actions = {
+                                    FilledTonalIconButton(onClick = { openSync(Target.EXAMS) }) {
+                                        Icon(Icons.Filled.Sync, "同步考试安排")
+                                    }
+                                    IconButton(onClick = { openSettings() }) {
+                                        Icon(Icons.Filled.Settings, "设置")
+                                    }
+                                },
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                            )
+                            ExamsScreen(vm, onSync = { openSync(Target.EXAMS) })
+                        }
+
+                        Page.GRADES -> Column(Modifier.fillMaxSize()) {
+                            TopAppBar(
+                                title = { Text("成绩", style = MaterialTheme.typography.titleLarge) },
+                                navigationIcon = {
+                                    IconButton(onClick = { popPage() }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                                    }
+                                },
+                                actions = {
+                                    FilledTonalIconButton(onClick = { openSync(Target.GRADES) }) {
+                                        Icon(Icons.Filled.Sync, "同步成绩")
+                                    }
+                                    IconButton(onClick = { openSettings() }) {
+                                        Icon(Icons.Filled.Settings, "设置")
+                                    }
+                                },
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                            )
+                            GradesScreen(vm, onSync = { openSync(Target.GRADES) })
+                        }
+
+                        Page.KAOYAN -> Column(Modifier.fillMaxSize()) {
+                            TopAppBar(
+                                title = { Text("考研", style = MaterialTheme.typography.titleLarge) },
+                                navigationIcon = {
+                                    IconButton(onClick = { popPage() }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                                    }
+                                },
+                                actions = {
+                                    IconButton(onClick = { openSettings() }) {
+                                        Icon(Icons.Filled.Settings, "设置")
+                                    }
+                                },
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                            )
+                            KaoyanScreen(
+                                vm = vm,
+                                modifier = Modifier.fillMaxSize(),
+                                onOpenSettings = { openSettings(advanced = true) },
+                            )
+                        }
+
                         Page.HOME -> AnimatedContent(
                             targetState = tab,
                             transitionSpec = {
@@ -278,11 +383,11 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
                             tabStates.SaveableStateProvider(visibleTab.name) {
                                 val sync = { openSync(visibleTab.syncTarget) }
                                 Column(Modifier.fillMaxSize()) {
-                                    if (visibleTab != Tab.TIMETABLE && visibleTab != Tab.EXAMS) {
+                                    if (visibleTab != Tab.TIMETABLE) {
                                         TopAppBar(
                                             title = { Text(visibleTab.label, style = MaterialTheme.typography.titleLarge) },
                                             actions = {
-                                                if (visibleTab != Tab.KAOYAN) {
+                                                if (visibleTab == Tab.TODAY) {
                                                     FilledTonalIconButton(onClick = sync) {
                                                         Icon(Icons.Filled.Sync, "同步" + visibleTab.syncTarget.label)
                                                     }
@@ -295,17 +400,15 @@ private fun AppRoot(vm: MainViewModel, todayRequest: Int) {
                                         )
                                     }
                                     when (visibleTab) {
-                                        Tab.TIMETABLE, Tab.EXAMS -> TimetableScreen(
+                                        Tab.TIMETABLE -> TimetableScreen(
                                             vm,
                                             onSync = sync,
                                             onSettings = { openSettings() },
                                         )
                                         Tab.TODAY -> TodayScreen(vm, onSync = sync)
-                                        Tab.GRADES -> GradesScreen(vm, onSync = sync)
-                                        Tab.KAOYAN -> KaoyanHost(
-                                            vm,
-                                            Modifier.fillMaxSize(),
-                                            onOpenSettings = { openSettings(advanced = true) },
+                                        Tab.MORE -> MoreScreen(
+                                            vm = vm,
+                                            onOpenFeature = ::openMoreFeature,
                                         )
                                     }
                                 }

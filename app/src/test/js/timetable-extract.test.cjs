@@ -77,3 +77,35 @@ test('uses the current visible version when the school shows the brief timetable
     '科学史', '周次(节次)' + separator + '16(周)', '(必修)', '教室' + separator + '城阳A107',
   ]);
 });
+
+test('selects the exam table over a taller filter form table when extracting exams', () => {
+  const row = (cells) => ({
+    cells: cells.map((value) => element('TD', [text(value)])),
+  });
+  const filterTable = {
+    rows: [
+      row(['学年学期', '2026-2027-1']),
+      row(['校区', '全部']),
+      row(['考试类别', '期末']),
+      row(['课程性质', '全部']),
+      row(['查询条件', '按学期']),
+    ],
+  };
+  const examTable = {
+    rows: [
+      { cells: ['序号', '课程名称', '考试时间', '考场', '座位号'].map((v) => element('TH', [text(v)])) },
+      row(['1', '高等数学A', '2027-01-05 14:00-16:00', '教1-101', '23']),
+    ],
+  };
+  const window = { getComputedStyle: () => ({ display: 'block' }) };
+  runInNewContext(extractor, {
+    window,
+    document: { getElementsByTagName: () => [filterTable, examTable] },
+    location: { href: 'https://example.test/kwgl/kscx_ksxx' },
+  });
+  const extracted = JSON.parse(window.__qauExtract('exam'));
+  assert.equal(extracted.ok, true, extracted.error);
+  assert.deepEqual(extracted.headers, ['序号', '课程名称', '考试时间', '考场', '座位号']);
+  assert.equal(extracted.rows.length, 2);
+  assert.equal(extracted.rows[1][1], '高等数学A');
+});

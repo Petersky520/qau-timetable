@@ -5,6 +5,7 @@ import cn.edu.qau.timetable.core.Campus
 import cn.edu.qau.timetable.core.Term
 import cn.edu.qau.timetable.data.db.AppDatabase
 import cn.edu.qau.timetable.data.model.CourseEventEntity
+import cn.edu.qau.timetable.data.model.ExamEntity
 import cn.edu.qau.timetable.data.model.GradeEntity
 import cn.edu.qau.timetable.data.model.TermEntity
 import cn.edu.qau.timetable.data.prefs.AppSettings
@@ -31,6 +32,7 @@ class TimetableRepository(
 
     fun observeTerms(): Flow<List<TermEntity>> = db.termDao().observeAll()
     fun observeActiveTerm(): Flow<TermEntity?> = db.termDao().observeActive()
+    fun observeExams(termId: Long): Flow<List<ExamEntity>> = db.examDao().observeByTerm(termId)
     fun observeGrades(): Flow<List<GradeEntity>> = db.gradeDao().observeAll()
 
     fun observeCourses(termId: Long): Flow<List<CourseEvent>> =
@@ -191,6 +193,7 @@ class TimetableRepository(
         val result = try {
             when (payload.kind) {
                 "kb" -> ingestTimetable(payload, current)
+                "exam" -> ingestExams(payload, current)
                 "grade" -> ingestGrades(payload, current)
                 else -> IngestResult(0, "未知的抓取类型：${payload.kind}")
             }
@@ -240,6 +243,29 @@ class TimetableRepository(
         }
         db.courseDao().replaceTerm(term.id, entities)
         return IngestResult(entities.size, "", termId = term.id)
+    }
+
+    private suspend fun ingestExams(p: QzPayload, current: AppSettings): IngestResult {
+        val items = QzTableParser.parseExams(p.rows)
+        if (items.isEmpty()) {
+            return IngestResult(0, "未找到可导入的考试安排，请确认教务网页已显示本学期考试信息。")
+        }
+        val term = ensureTerm(current)
+        db.examDao().replaceTerm(
+            term.id,
+            items.map {
+                ExamEntity(
+                    termId = term.id,
+                    course = it.course,
+                    date = it.date,
+                    time = it.time,
+                    room = it.room,
+                    seat = it.seat,
+                    note = it.note,
+                )
+            },
+        )
+        return IngestResult(items.size, "", termId = term.id)
     }
 
     private suspend fun ingestGrades(p: QzPayload, current: AppSettings): IngestResult {

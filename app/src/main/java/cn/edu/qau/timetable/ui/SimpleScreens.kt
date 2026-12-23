@@ -3,6 +3,7 @@ package cn.edu.qau.timetable.ui
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.EventNote
 import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.CardDefaults
@@ -40,8 +41,12 @@ import cn.edu.qau.timetable.core.GradeRecord
 import cn.edu.qau.timetable.core.GradeStats
 import cn.edu.qau.timetable.core.GradeSummary
 import cn.edu.qau.timetable.core.PeriodTimes
+import cn.edu.qau.timetable.data.model.ExamEntity
 import cn.edu.qau.timetable.data.model.GradeEntity
 import cn.edu.qau.timetable.domain.CourseEvent
+import cn.edu.qau.timetable.domain.ExamDisplay
+import cn.edu.qau.timetable.domain.ExamSchedule
+import cn.edu.qau.timetable.domain.ExamTiming
 import cn.edu.qau.timetable.domain.coursesOn
 import cn.edu.qau.timetable.domain.nextCourseDay
 import cn.edu.qau.timetable.ui.motion.rememberEntranceWindow
@@ -166,6 +171,134 @@ private fun CourseRow(course: CourseEvent, campus: Campus, modifier: Modifier = 
                 if (time.isNotEmpty()) Text(time, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 val sub = listOf(course.room, course.teacher).filter { it.isNotEmpty() }.joinToString(" · ")
                 if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+fun ExamsScreen(vm: MainViewModel, modifier: Modifier = Modifier, onSync: (() -> Unit)? = null) {
+    val exams by vm.exams.collectAsState()
+    val today = rememberLocalDate()
+    if (exams.isEmpty()) {
+        ExpressiveEmptyState(
+            "考试安排，一目了然",
+            "同步教务数据，查看考试时间与考场。",
+            modifier,
+            Icons.AutoMirrored.Outlined.EventNote,
+            onSync,
+        )
+        return
+    }
+
+    val summary = remember(exams, today) {
+        ExamSchedule.organize(
+            items = exams,
+            today = today,
+            courseOf = { it.course },
+            dateOf = { it.date },
+            timeOf = { it.time },
+            roomOf = { it.room },
+            seatOf = { it.seat },
+            noteOf = { it.note },
+        )
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "exam-summary", contentType = "summary") {
+            ExpressiveIntro(
+                eyebrow = "考试日程",
+                title = summary.headline,
+                subtitle = summary.subtitle,
+                icon = Icons.AutoMirrored.Outlined.EventNote,
+            )
+        }
+        itemsIndexed(
+            items = summary.upcoming,
+            key = { _, item -> "e-${item.raw.id}" },
+            contentType = { _, _ -> "exam" },
+        ) { _, item ->
+            ExamCard(item, dimmed = false)
+        }
+        if (summary.past.isNotEmpty()) {
+            item(key = "exam-past-header", contentType = "section") {
+                SectionLabel("已结束", "共 ${summary.past.size} 场")
+            }
+            itemsIndexed(
+                items = summary.past,
+                key = { _, item -> "e-${item.raw.id}" },
+                contentType = { _, _ -> "exam" },
+            ) { _, item ->
+                ExamCard(item, dimmed = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExamCard(item: ExamDisplay<ExamEntity>, dimmed: Boolean) {
+    val (badgeContainer, badgeContent) = when (item.timing) {
+        ExamTiming.TODAY -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        ExamTiming.UPCOMING -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        ExamTiming.UNDATED, ExamTiming.PAST ->
+            MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (dimmed) MaterialTheme.colorScheme.surfaceContainerLowest
+            else MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    item.course,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (item.badgeText.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = badgeContainer,
+                        contentColor = badgeContent,
+                    ) {
+                        Text(
+                            item.badgeText,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+            if (item.dateLine.isNotEmpty()) {
+                Text(
+                    item.dateLine,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (item.placeLine.isNotEmpty()) {
+                Text(
+                    item.placeLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (item.note.isNotEmpty()) {
+                Text(
+                    item.note,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

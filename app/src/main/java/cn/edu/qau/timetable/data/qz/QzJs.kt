@@ -143,6 +143,19 @@ object QzJs {
     return n;
   }
 
+  function examScore(rows) {
+    var keys = ['课程名称','课程名','考试时间','考试日期','考场','座位','准考证'];
+    var n = 0;
+    for (var r = 0; r < rows.length && r < 2; r++) {
+      for (var c = 0; c < rows[r].length; c++) {
+        for (var k = 0; k < keys.length; k++) {
+          if (String(rows[r][c]).indexOf(keys[k]) >= 0) { n++; }
+        }
+      }
+    }
+    return n;
+  }
+
   window.__qauExtract = function (kind) {
     try {
       var tables = document.getElementsByTagName('table');
@@ -150,6 +163,7 @@ object QzJs {
         return JSON.stringify({ ok: false, error: '页面上没有找到任何表格' });
       }
       var timetable = kind === 'kb';
+      var exam = kind === 'exam';
       var best = null, bestData = null, bestScore = -1;
       for (var i = 0; i < tables.length; i++) {
         var data = flatten(tables[i], timetable);
@@ -157,6 +171,7 @@ object QzJs {
         if (rows.length < 2) { continue; }
         var score = rows.length;
         if (timetable) { score = dayScore(rows) * 1000 + rows.length; }
+        else if (exam) { score = examScore(rows) * 1000 + rows.length; }
         if (score > bestScore) { bestScore = score; best = tables[i]; bestData = data; }
       }
       if (!bestData) {

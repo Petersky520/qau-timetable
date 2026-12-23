@@ -537,27 +537,65 @@ object QzTableParser {
         }
     }
 
+    private val EMPTY_NOTICE_KEYWORDS = listOf("未查询到", "暂无", "没有找到", "无数据")
+
     fun parseExams(rows: List<List<String>>): List<ExamItem> {
-        if (rows.size < 2) return emptyList()
-        val headers = rows[0].map { it.trim() }
+        val headerRowIndex = (0 until minOf(rows.size, 3))
+            .firstOrNull { courseNameColumn(rows[it].map(String::trim)) >= 0 } ?: 0
+        if (rows.size <= headerRowIndex + 1) return emptyList()
+        val headers = rows[headerRowIndex].map { it.trim() }
         val iCourse = courseNameColumn(headers)
-        val iDate = headerIndexOf(headers, "日期", "时间", "考试时间")
+        // 按优先级逐个关键词匹配，避免被前面的「发布时间」等非考试时间列抢先命中
+        val iDate = headerIndexOf(headers, "考试日期").takeIf { it >= 0 }
+            ?: headerIndexOf(headers, "日期").takeIf { it >= 0 }
+            ?: headerIndexOf(headers, "考试时间").takeIf { it >= 0 }
+            ?: headerIndexOf(headers, "时间")
+        val iTime = headerIndexOf(headers, "考试时间").takeIf { it >= 0 }
+            ?: headers.indexOfFirst { h -> h.contains("时间") && !h.contains("日期") }
         val iRoom = headerIndexOf(headers, "考场", "地点", "教室")
         val iSeat = headerIndexOf(headers, "座位")
+        val iCampus = headerIndexOf(headers, "校区")
+        val iTicket = headerIndexOf(headers, "准考证")
+        val iNote = headerIndexOf(headers, "备注", "说明")
         if (iCourse < 0 && iDate < 0) return emptyList()
 
-        return rows.drop(1).mapNotNull { r ->
+        return rows.drop(headerRowIndex + 1).mapNotNull { r ->
+            // 整行 colspan 占位提示（如「未查询到数据」）在摊平后会整行重复同一段文本
+            if (r.size > 1 && r.distinct().size == 1) return@mapNotNull null
             val course = r.getOrNull(iCourse).orEmpty().trim()
-            if (course.isEmpty() && iCourse >= 0) return@mapNotNull null
-            val dateTime = r.getOrNull(iDate).orEmpty().trim()
+            if (course.isEmpty()) return@mapNotNull null
+            if (EMPTY_NOTICE_KEYWORDS.any { course.contains(it) }) return@mapNotNull null
+
+            val dateText = r.getOrNull(iDate).orEmpty().trim()
+            val timeText = r.getOrNull(iTime).orEmpty().trim()
+            val date = extractDate(dateText).ifEmpty { extractDate(timeText) }
+            var time = extractTimeRange(timeText).ifEmpty { extractTimeRange(dateText) }
+            if (date.isEmpty() && time.isEmpty()) {
+                time = timeText.ifBlank { dateText }
+            }
+
+            val campus = r.getOrNull(iCampus).orEmpty().trim()
+            val ticketRaw = r.getOrNull(iTicket).orEmpty().trim()
+            val ticket = when {
+                ticketRaw.isEmpty() -> ""
+                ticketRaw.contains("准考证") -> ticketRaw
+                else -> "准考证 $ticketRaw"
+            }
+            val rawNote = r.getOrNull(iNote).orEmpty().trim()
+            val note = listOf(campus, ticket, rawNote)
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(" · ")
+
             ExamItem(
                 course = course,
-                date = extractDate(dateTime),
-                time = extractTimeRange(dateTime),
+                date = date,
+                time = time,
                 room = r.getOrNull(iRoom).orEmpty().trim(),
                 seat = r.getOrNull(iSeat).orEmpty().trim(),
+                note = note,
             )
-        }.filter { it.course.isNotEmpty() }
+        }
     }
 
     fun parseGrades(rows: List<List<String>>): List<GradeItem> {

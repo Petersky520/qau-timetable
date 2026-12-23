@@ -116,9 +116,8 @@ fun SettingsScreen(
             }
         }
         item(key = "advanced") {
-            val subtitle = if (KaoyanFeature.hasKaoyan) "考研 AI 与运行日志" else "运行日志"
-            SettingsGroup("高级设置", subtitle, initiallyExpanded = openAdvanced) {
-                if (KaoyanFeature.hasKaoyan) AiCard(vm)
+            SettingsGroup("高级设置", "考研 AI 与运行日志", initiallyExpanded = openAdvanced) {
+                AiCard(vm)
                 CrashLogCard()
             }
         }

@@ -6,6 +6,7 @@ import cn.edu.qau.timetable.core.Campus
 import cn.edu.qau.timetable.core.DayOverride
 import cn.edu.qau.timetable.core.DayOverrides
 import cn.edu.qau.timetable.core.SilenceMode
+import cn.edu.qau.timetable.data.model.ExamEntity
 import cn.edu.qau.timetable.data.model.GradeEntity
 import cn.edu.qau.timetable.data.model.TermEntity
 import cn.edu.qau.timetable.data.prefs.AppSettings
@@ -80,6 +81,13 @@ class MainViewModel(
 
     val grades: StateFlow<List<GradeEntity>> =
         repo.observeGrades().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val exams: StateFlow<List<ExamEntity>> =
+        repo.observeActiveTerm()
+            .flatMapLatest { t ->
+                if (t == null) flowOf(emptyList()) else repo.observeExams(t.id)
+            }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** 0 表示「跟随当前周」。 */
     private val _weekOverride = MutableStateFlow(0)

@@ -7,6 +7,7 @@ data class ExamItem(
     val time: String = "",
     val room: String = "",
     val seat: String = "",
+    val note: String = "",
 )
 
 /** 成绩条目。 */

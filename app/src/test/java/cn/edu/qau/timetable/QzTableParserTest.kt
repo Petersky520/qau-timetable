@@ -394,6 +394,78 @@ class QzTableParserTest {
         assertEquals("14:00-16:00", exams[0].time)
         assertEquals("教1-101", exams[0].room)
         assertEquals("23", exams[0].seat)
+        assertEquals("", exams[0].note)
+    }
+
+    @Test
+    fun `考试安排支持分列日期时间与备注校区准考证`() {
+        val rows = listOf(
+            listOf("序号", "课程名称", "考试日期", "考试时间", "考场", "座位号", "校区", "准考证号", "备注"),
+            listOf("1", "大学物理", "2027/01/06", "08:30-10:30", "教学楼A201", "15", "城阳校区", "2027001234", "闭卷"),
+            listOf("2", "线性代数", "2027-01-08", "14:00-16:00", "教学楼B102", "8", "", "准考证 2027005678", ""),
+        )
+        val exams = QzTableParser.parseExams(rows)
+        assertEquals(2, exams.size)
+
+        assertEquals("大学物理", exams[0].course)
+        assertEquals("2027-01-06", exams[0].date)
+        assertEquals("08:30-10:30", exams[0].time)
+        assertEquals("教学楼A201", exams[0].room)
+        assertEquals("15", exams[0].seat)
+        assertEquals("城阳校区 · 准考证 2027001234 · 闭卷", exams[0].note)
+
+        assertEquals("线性代数", exams[1].course)
+        assertEquals("准考证 2027005678", exams[1].note)
+    }
+
+    @Test
+    fun `考试安排过滤空表提示行并保留待定原始时间`() {
+        val rows = listOf(
+            listOf("序号", "课程名称", "考试时间", "考场", "座位"),
+            listOf("未查询到数据", "未查询到数据", "未查询到数据", "未查询到数据", "未查询到数据"),
+            listOf("1", "暂无考试信息", "", "", ""),
+            listOf("2", "有机化学实验", "待定", "实验楼301", ""),
+            listOf("3", "专业导论", "第18周 周一", "", ""),
+        )
+        val exams = QzTableParser.parseExams(rows)
+        assertEquals(2, exams.size)
+
+        assertEquals("有机化学实验", exams[0].course)
+        assertEquals("", exams[0].date)
+        assertEquals("待定", exams[0].time)
+
+        assertEquals("专业导论", exams[1].course)
+        assertEquals("", exams[1].date)
+        assertEquals("第18周 周一", exams[1].time)
+    }
+
+    @Test
+    fun `考试安排支持前导标题行并优先匹配考试日期和考试时间列`() {
+        // (a) 前导标题行 + (b) 发布时间在考试时间前
+        val rowsWithBannerAndPublishTime = listOf(
+            listOf("2026-2027学年第一学期考试安排", "2026-2027学年第一学期考试安排", "2026-2027学年第一学期考试安排", "2026-2027学年第一学期考试安排", "2026-2027学年第一学期考试安排"),
+            listOf("序号", "课程名称", "发布时间", "考试时间", "考场"),
+            listOf("1", "植物学", "2026-12-01 09:00-10:00", "2027-01-05 14:00-16:00", "教2-105"),
+        )
+        val bannerExams = QzTableParser.parseExams(rowsWithBannerAndPublishTime)
+        assertEquals(1, bannerExams.size)
+        assertEquals("植物学", bannerExams[0].course)
+        assertEquals("2027-01-05", bannerExams[0].date)
+        assertEquals("14:00-16:00", bannerExams[0].time)
+        assertEquals("教2-105", bannerExams[0].room)
+
+        // (c) 考试时间在考试日期之前
+        val rowsWithTimeBeforeDate = listOf(
+            listOf("课程名称", "考试时间", "考试日期", "考场", "座位号"),
+            listOf("普通化学", "08:30-10:30", "2027-01-06", "教1-202", "19"),
+        )
+        val reorderedExams = QzTableParser.parseExams(rowsWithTimeBeforeDate)
+        assertEquals(1, reorderedExams.size)
+        assertEquals("普通化学", reorderedExams[0].course)
+        assertEquals("2027-01-06", reorderedExams[0].date)
+        assertEquals("08:30-10:30", reorderedExams[0].time)
+        assertEquals("教1-202", reorderedExams[0].room)
+        assertEquals("19", reorderedExams[0].seat)
     }
 
     @Test
