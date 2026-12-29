@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -67,6 +68,12 @@ class MainViewModel(
 
     val activeTerm: StateFlow<TermEntity?> =
         repo.observeActiveTerm().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** 本地已导入的全部学期，按学期名从新到旧排序，供课表页切换。 */
+    val terms: StateFlow<List<TermEntity>> =
+        repo.observeTerms()
+            .map { list -> list.sortedWith(compareByDescending<TermEntity> { it.name }.thenByDescending { it.id }) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val courses: StateFlow<List<CourseEvent>> =
         repo.observeActiveTerm()
@@ -291,6 +298,43 @@ class MainViewModel(
             _toast.value = msg
             runCatching { onDone(result.ok, msg) }
         }
+    }
+
+    /** 多学期课表批量入库。 */
+    fun ingestMultiTerms(payloads: List<QzPayload>, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            val result = try {
+                repo.ingestMultiTimetable(payloads, settings.value)
+            } catch (t: Throwable) {
+                TimetableRepository.IngestResult(
+                    0,
+                    "内部错误：${t.javaClass.simpleName}${t.message?.let { m -> ": $m" } ?: ""}",
+                )
+            }
+            val msg = if (result.ok) {
+                buildString {
+                    append("已同步 ${result.termsCount} 个学期课表，共 ${result.count} 门课程")
+                    if (result.note.isNotBlank()) append("\n未同步项：${result.note}")
+                }
+            } else {
+                result.message
+            }
+            if (result.ok) {
+                runCatching { reminders.reschedule() }
+                runCatching { silence.reschedule() }
+            }
+            _toast.value = msg
+            runCatching { onDone(result.ok, msg) }
+        }
+    }
+
+    /** 切换课表页正在查看的学期。 */
+    fun switchTerm(termId: Long) = safeLaunch {
+        val target = repo.switchActiveTerm(termId) ?: return@safeLaunch
+        _weekOverride.value = 0
+        runCatching { reminders.reschedule() }
+        runCatching { silence.reschedule() }
+        _toast.value = "已切换到 ${target.name} 课表"
     }
 
     fun toast(msg: String) { _toast.value = msg }

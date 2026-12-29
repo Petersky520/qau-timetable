@@ -12,6 +12,10 @@ data class QzPayload(
     /** 与 [rows] 同形；锚点处为该格纵向跨的行数（占几小节），其余为 0。 */
     val rowspans: List<List<Int>> = emptyList(),
     val error: String = "",
+    /** 抓取时对应的教务学期代码（形如 2025-2026-1），多学期导入时用于区分归属学期。 */
+    val termName: String = "",
+    /** 教务下拉框中该学期的原始 option value（有些部署不是标准学期名）。 */
+    val termValue: String = "",
 )
 
 object QzJson {
@@ -58,6 +62,8 @@ object QzJson {
                 rows = rows,
                 rowspans = spans,
                 error = o.optString("error", ""),
+                termName = o.optString("termName", ""),
+                termValue = o.optString("termValue", ""),
             )
         } catch (t: Throwable) {
             QzPayload(ok = false, error = "解析抓取结果失败：${t.message}")

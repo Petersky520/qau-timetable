@@ -31,6 +31,9 @@ interface TermDao {
     @Query("SELECT * FROM terms WHERE name = :name LIMIT 1")
     suspend fun byName(name: String): TermEntity?
 
+    @Query("SELECT * FROM terms WHERE id = :id LIMIT 1")
+    suspend fun byId(id: Long): TermEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(term: TermEntity): Long
 

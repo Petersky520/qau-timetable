@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -49,14 +50,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cn.edu.qau.timetable.core.TermNames
 import cn.edu.qau.timetable.data.qz.QzEndpoints
 import cn.edu.qau.timetable.data.qz.QzEndpoints.Target
 import cn.edu.qau.timetable.data.qz.QzJs
 import cn.edu.qau.timetable.data.qz.QzJson
+import cn.edu.qau.timetable.data.qz.QzTermScript
 import cn.edu.qau.timetable.ui.motion.QauMotion
 import cn.edu.qau.timetable.ui.motion.motionOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONObject
 import org.json.JSONTokener
+import kotlin.coroutines.resume
 
 private data class SyncRequest(val target: Target, val url: Uri)
 
@@ -85,8 +93,16 @@ fun SyncScreen(
     var importing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("在教务页面登录后，即可同步所选数据。") }
+    val scope = rememberCoroutineScope()
 
-    fun importPage(view: WebView, selected: Target, pageUrl: String) {
+    suspend fun evalJs(view: WebView, script: String): String? =
+        suspendCancellableCoroutine { cont ->
+            view.evaluateJavascript(script) { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+        }
+
+    fun importSinglePage(view: WebView, selected: Target, pageUrl: String) {
         importing = true
         status = "正在读取${selected.label}…"
         val script = QzJs.EXTRACT_FN + """
@@ -120,6 +136,168 @@ fun SyncScreen(
                     status = if (ok) "${selected.label}同步完成 · $message" else message
                 }
             }
+        }
+    }
+
+    /** 抓取教务处课表下拉框中「本学期及以后」的学期并批量入库（历史学期不请求）。 */
+    fun startTimetableSync(view: WebView, pageUrl: String) {
+        importing = true
+        status = "正在读取本学期及以后的学期列表…"
+        scope.launch {
+            try {
+                val termsEval = evalJs(view, QzTermScript.buildTermsCall())
+                if (web !== view) return@launch
+                val termsJson = QzTermScript.unwrapEvalResult(termsEval)
+                val termsObj = termsJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (termsObj != null && termsObj.optString("code") == "LOGIN") {
+                    importing = false
+                    status = "请先登录教务系统，再点同步。"
+                    return@launch
+                }
+
+                val specs = ArrayList<Pair<String, String>>()
+                val seen = HashSet<String>()
+                val termsArr = termsObj?.optJSONArray("terms")
+                if (termsArr != null) {
+                    for (i in 0 until termsArr.length()) {
+                        val o = termsArr.optJSONObject(i) ?: continue
+                        val rawName = o.optString("name")
+                        val name = TermNames.normalize(rawName) ?: rawName.trim()
+                        if (name.isBlank() || !seen.add(name)) continue
+                        val value = o.optString("value").ifBlank { name }
+                        specs += name to value
+                    }
+                }
+
+                if (termsObj == null || specs.isEmpty()) {
+                    // 页面没有学期下拉框时退回单页导入，保证旧入口仍可用。
+                    importSinglePage(view, Target.TIMETABLE, pageUrl)
+                    return@launch
+                }
+
+                // 只保留当前学期及以后的学期；基准取「教务默认学期」和「按今天日期推算的学期」
+                // 中较早的一个，确保当前学期绝不会因为教务页面默认项偏前而被过滤掉。
+                val pageCurrent = TermNames.normalize(termsObj.optString("current"))
+                val calendarCurrent = TermNames.currentByDate()
+                val cutoff = listOfNotNull(pageCurrent, calendarCurrent)
+                    .minByOrNull { TermNames.sortKey(it) ?: Int.MAX_VALUE }
+                    ?: calendarCurrent
+                val filtered = specs.filter { TermNames.isCurrentOrAfter(it.first, cutoff) }
+                val targetSpecs = filtered.toMutableList()
+                // 有些教务部署课表下拉框只列到本学期，下学期未排课/未开放时也不列出。
+                // 这里额外探测一次明确的下学期代码，抓得到就导入，抓不到给出明确原因。
+                val expectedNext = TermNames.nextTermOf(cutoff)
+                val probedNames = HashSet<String>()
+                if (expectedNext != null && targetSpecs.none { it.first == expectedNext }) {
+                    targetSpecs += expectedNext to expectedNext
+                    probedNames += expectedNext
+                }
+                if (targetSpecs.isEmpty()) {
+                    // 下拉框里没有不早于当前学期的选项时，退回导入当前页面，避免同步落空。
+                    importSinglePage(view, Target.TIMETABLE, pageUrl)
+                    return@launch
+                }
+
+                val param = termsObj.optString("param").ifBlank { "xnxq01id" }
+                val action = termsObj.optString("action").ifBlank { pageUrl }
+                val method = termsObj.optString("method").ifBlank { "GET" }
+                val extraObj = termsObj.optJSONObject("extra")
+                val extraMap = LinkedHashMap<String, Any?>()
+                if (extraObj != null) {
+                    val keys = extraObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        extraMap[k] = extraObj.optString(k, "")
+                    }
+                }
+
+                val collected = ArrayList<cn.edu.qau.timetable.data.qz.QzPayload>()
+                var loginExpired = false
+                for ((index, item) in targetSpecs.withIndex()) {
+                    if (web !== view) return@launch
+                    val (name, value) = item
+                    status = "正在抓取 $name（${index + 1}/${targetSpecs.size}）…"
+                    val specJson = QzTermScript.jsonObject(
+                        mapOf(
+                            "name" to name,
+                            "value" to value,
+                            "param" to param,
+                            "action" to action,
+                            "method" to method,
+                            "extra" to extraMap,
+                            "pageUrl" to pageUrl,
+                            "strictTerm" to (name in probedNames),
+                        ),
+                    )
+                    val jobId = "term_${index}_${System.currentTimeMillis()}"
+                    evalJs(view, QzTermScript.buildFetchStartCall(jobId, specJson))
+                    var decoded: String? = null
+                    val deadline = System.currentTimeMillis() + 30_000L
+                    while (System.currentTimeMillis() < deadline) {
+                        delay(250)
+                        if (web !== view) return@launch
+                        val pollRaw = evalJs(view, QzTermScript.buildJobPollCall(jobId))
+                        val polled = QzTermScript.unwrapEvalResult(pollRaw)
+                        if (polled != null) {
+                            decoded = polled
+                            break
+                        }
+                    }
+                    if (web !== view) return@launch
+                    val obj = decoded?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    if (obj != null && obj.optString("code") == "LOGIN") {
+                        loginExpired = true
+                        break
+                    }
+                    val payload = if (decoded != null) {
+                        QzJson.parse(decoded)
+                    } else {
+                        cn.edu.qau.timetable.data.qz.QzPayload(ok = false, termName = name, error = "请求超时")
+                    }
+                    collected += if (payload.ok && payload.rows.isNotEmpty()) {
+                        payload.copy(termName = name)
+                    } else {
+                        cn.edu.qau.timetable.data.qz.QzPayload(
+                            ok = false,
+                            termName = name,
+                            error = if (name in probedNames) {
+                                "教务处暂未提供下学期课表（可能尚未排课或未开放查询）"
+                            } else {
+                                payload.error.ifBlank { "未返回可导入的课表" }
+                            },
+                        )
+                    }
+                    delay(350)
+                }
+
+                if (web !== view) return@launch
+                if (loginExpired) {
+                    importing = false
+                    status = "登录已失效，请先在网页中登录教务系统，再重新同步。"
+                    return@launch
+                }
+
+                status = "正在整理并写入课表…"
+                vm.ingestMultiTerms(collected) { ok, message ->
+                    if (web === view) {
+                        importing = false
+                        status = message
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                importing = false
+                status = "同步失败：${t.javaClass.simpleName}${t.message?.let { ": $it" } ?: ""}"
+            }
+        }
+    }
+
+    fun importPage(view: WebView, selected: Target, pageUrl: String) {
+        if (selected == Target.TIMETABLE) {
+            startTimetableSync(view, pageUrl)
+        } else {
+            importSinglePage(view, selected, pageUrl)
         }
     }
 
@@ -259,7 +437,11 @@ fun SyncScreen(
                             selected = target == item,
                             onClick = {
                                 target = item
-                                status = "在教务页面登录后，即可同步所选数据。"
+                                status = if (item == Target.TIMETABLE) {
+                                    "登录教务后点同步，将抓取本学期及以后学期的课表（不含历史学期）。"
+                                } else {
+                                    "在教务页面登录后，即可同步所选数据。"
+                                }
                             },
                             enabled = request == null && !importing,
                             shape = SegmentedButtonDefaults.itemShape(index, Target.entries.size),
@@ -283,7 +465,11 @@ fun SyncScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Filled.Sync, null, Modifier.padding(end = 8.dp))
-                        Text(if (pageFailed) "重新加载" else "同步${target.label}")
+                        Text(
+                            if (pageFailed) "重新加载"
+                            else if (target == Target.TIMETABLE) "同步本学期起课表"
+                            else "同步${target.label}",
+                        )
                     }
                     Column {
                         IconButton(onClick = { menu = true }, enabled = !importing && !pageLoading) {
@@ -292,14 +478,16 @@ fun SyncScreen(
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             val current = web?.url
                             DropdownMenuItem(
-                                text = { Text("导入当前网页") },
+                                text = {
+                                    Text(if (target == Target.TIMETABLE) "仅导入当前显示的学期" else "导入当前网页")
+                                },
                                 enabled = current != null && !pageFailed && isSchoolPage(Uri.parse(current)),
                                 onClick = {
                                     menu = false
                                     val view = web
                                     val url = view?.url
                                     if (view != null && url != null && isSchoolPage(Uri.parse(url))) {
-                                        importPage(view, target, url)
+                                        importSinglePage(view, target, url)
                                     }
                                 },
                             )

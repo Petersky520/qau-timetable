@@ -133,6 +133,7 @@ fun TimetableScreen(
     onSettings: (() -> Unit)? = null,
 ) {
     val courses by vm.courses.collectAsState()
+    val allTerms by vm.terms.collectAsState()
     val activeTermEntity by vm.activeTerm.collectAsState()
     val settings by vm.settings.collectAsState()
     val timetableLoaded by vm.timetableLoaded.collectAsState()
@@ -212,6 +213,35 @@ fun TimetableScreen(
         if (!timetableLoaded) {
             TimetableLoadingState()
             return@Column
+        }
+
+        if (allTerms.isNotEmpty()) {
+            var termMenu by remember { mutableStateOf(false) }
+            Box(Modifier.padding(horizontal = 12.dp)) {
+                TextButton(
+                    onClick = { termMenu = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(
+                        text = "学期：${activeTermEntity?.name.orEmpty()}",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "切换学期", modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(expanded = termMenu, onDismissRequest = { termMenu = false }) {
+                    allTerms.forEach { item ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (item.id == activeTermEntity?.id) "✓ ${item.name}" else item.name)
+                            },
+                            onClick = {
+                                termMenu = false
+                                if (item.id != activeTermEntity?.id) vm.switchTerm(item.id)
+                            },
+                        )
+                    }
+                }
+            }
         }
 
         if (term == null) {

@@ -19,6 +19,9 @@ class QauApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLogger.install(this)
+        if (BuildConfig.DEBUG) {
+            android.webkit.WebView.setWebContentsDebuggingEnabled(true)
+        }
         container = AppContainer(this)
     }
 }
